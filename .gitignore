@@ -1,0 +1,23 @@
+# Raw Natural Earth data (18 MB) — only needed to rebuild cities.json
+tools/places.geojson
+*.geojson
+
+# Python
+__pycache__/
+*.pyc
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local Claude settings
+.claude/settings.local.json
+
+# Server data (accounts, ratings)
+data/
+
+# Local secrets and installed packages
+.env
+node_modules/

@@ -1,0 +1,85 @@
+/* ─────────────────────────────────────────────────────────────
+   THEME — paletini & tipografini buraya yapıştır.
+   Uygulamanın geri kalanı yalnızca bu token'ları okur.
+   ───────────────────────────────────────────────────────────── */
+
+:root {
+  --card: #fffcf5;
+  --ring: #a67c52;
+  --input: #dbd0ba;
+  --muted: #ece5d8;
+  --accent: #d4c8aa;
+  --border: #dbd0ba;
+  --radius: 0.25rem;
+  --chart-1: #a67c52;
+  --chart-2: #8d6e4c;
+  --chart-3: #735a3a;
+  --chart-4: #b3906f;
+  --chart-5: #c0a080;
+  --popover: #fffcf5;
+  --primary: #a67c52;
+  --sidebar: #ece5d8;
+  --font-mono: IBM Plex Mono, monospace;
+  --font-sans: Libre Baskerville, serif;
+  --secondary: #e2d8c3;
+  --background: #f5f1e6;
+  --font-serif: Lora, serif;
+  --foreground: #4a3f35;
+  --destructive: #b54a35;
+  --shadow-blur: 5px;
+  --shadow-color: hsl(28 13% 20%);
+  --sidebar-ring: #a67c52;
+  --shadow-spread: 0px;
+  --shadow-opacity: 0.12;
+  --sidebar-accent: #d4c8aa;
+  --sidebar-border: #dbd0ba;
+  --card-foreground: #4a3f35;
+  --shadow-offset-x: 2px;
+  --shadow-offset-y: 3px;
+  --sidebar-primary: #a67c52;
+  --muted-foreground: #7d6b56;
+  --accent-foreground: #4a3f35;
+  --popover-foreground: #4a3f35;
+  --primary-foreground: #ffffff;
+  --sidebar-foreground: #4a3f35;
+  --secondary-foreground: #5c4d3f;
+  --destructive-foreground: #ffffff;
+  --sidebar-accent-foreground: #4a3f35;
+  --sidebar-primary-foreground: #ffffff;
+}
+
+.dark {
+  --card: #3a322c;
+  --ring: #c0a080;
+  --input: #4a4039;
+  --muted: #312b26;
+  --accent: #59493e;
+  --border: #4a4039;
+  --radius: 0.25rem;
+  --chart-1: #c0a080;
+  --chart-2: #b3906f;
+  --chart-3: #a67c52;
+  --chart-4: #8d6e4c;
+  --chart-5: #735a3a;
+  --popover: #3a322c;
+  --primary: #c0a080;
+  --sidebar: #2d2621;
+  --secondary: #4a4039;
+  --background: #2d2621;
+  --foreground: #ece5d8;
+  --destructive: #b54a35;
+  --sidebar-ring: #c0a080;
+  --sidebar-accent: #59493e;
+  --sidebar-border: #4a4039;
+  --card-foreground: #ece5d8;
+  --sidebar-primary: #c0a080;
+  --muted-foreground: #c5bcac;
+  --accent-foreground: #ece5d8;
+  --popover-foreground: #ece5d8;
+  --primary-foreground: #2d2621;
+  --sidebar-foreground: #ece5d8;
+  --secondary-foreground: #ece5d8;
+  --destructive-foreground: #ffffff;
+  --sidebar-accent-foreground: #ece5d8;
+  --sidebar-primary-foreground: #2d2621;
+}
