@@ -15,9 +15,13 @@ Thumbs.db
 # Local Claude settings
 .claude/settings.local.json
 
-# Server data (accounts, ratings)
-data/
 
-# Local secrets and installed packages
-.env
+# Installed packages (none needed now)
 node_modules/
+
+# Local secrets
+.env
+
+# Wrangler local state
+.wrangler/
+.dev.vars

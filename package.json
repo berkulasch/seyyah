@@ -4,15 +4,14 @@
   "private": true,
   "description": "Gittiğin şehirleri 5 kategoride 10 üzerinden puanla.",
   "scripts": {
-    "start": "node tools/start.js",
-    "db:stop": "docker compose stop db",
-    "db:shell": "docker compose exec db sh -c 'mysql -u\"$MYSQL_USER\" -p\"$MYSQL_PASSWORD\" \"$MYSQL_DATABASE\"'",
+    "start": "wrangler dev --port 5317",
+    "db:local": "wrangler d1 execute seyyah --local --file worker/schema.sql",
+    "db:remote": "wrangler d1 execute seyyah --remote --file worker/schema.sql",
+    "deploy": "wrangler deploy",
+    "static": "node tools/serve.js",
     "cities": "python3 tools/build_cities.py tools/places.geojson"
   },
-  "engines": {
-    "node": ">=22"
-  },
-  "dependencies": {
-    "mysql2": "^3.26.1"
+  "devDependencies": {
+    "wrangler": "^4.173.1"
   }
 }

@@ -1,0 +1,9 @@
+# Only the app's own files are uploaded as static assets
+*
+!index.html
+!app.js
+!globe.js
+!cities.js
+!cities.json
+!styles.css
+!theme.css
