@@ -1,30 +1,32 @@
 import * as topojson from 'https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/+esm';
 
-/* Vector globe (MapLibre GL, globe projection): every border and dot is re-drawn
-   as geometry each frame, so it stays sharp at any zoom. */
+/* Letter globe: land is set in type, sea in dots (port of the "globe-study" React component to a
+   plain 2D canvas). Letters are laid out again at a finer pitch as you zoom, so they keep their
+   size on screen from the whole world down to a single city. */
 
-const ATLAS_50 = 'https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json';
-const ATLAS_10 = 'https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-10m.json';
-let HOME_Z = 1.45;     // whole world (set from the frame width below)
-const CITY_Z = 2.8;    // every city appears from here
-const DETAIL_Z = 3.6;  // swap in 1:10m borders
+/* ── look: the component's props ── */
+const PHRASE = 'everypointonthisballisapathbacktoanotherone';
+const DENSITY = 0.70;       // 0.53 in the demo; raised by as much as this globe is larger in its frame, so letters keep their size
+const GLYPH = 0.9;
+const DRIFT = 2.1;
+const SPEED = 2;
+
+const ATLAS = 'https://cdn.jsdelivr.net/npm/world-atlas@2.0.2/countries-50m.json';
 const DEG = Math.PI / 180;
+const STEP0 = 3.05 / DENSITY;             // degrees between rows at zoom 1
+const IDLE = 0.16 * DRIFT * SPEED;        // rad/s
+const HOME = { lon: 30, lat: 24, z: 1 };
+const MIN_Z = 0.85, MAX_Z = 60;
+const SPIN_Z = 1.6;                       // closer than this the globe stays still
+const CITY_Z = 2.5;                       // every city appears from here
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const mod = (a, n) => ((a % n) + n) % n;
+const wrapLon = (l) => mod(l + 180, 360) - 180;
+const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const vec = (lon, lat) => { const c = Math.cos(lat * DEG); return [c * Math.sin(lon * DEG), Math.sin(lat * DEG), c * Math.cos(lon * DEG)]; };
 
-/* ── colour helpers (MapLibre needs concrete colours, no color-mix) ── */
-function rgbOf(s) {
-  s = (s || '').trim();
-  if (s.startsWith('#')) {
-    if (s.length === 4) s = '#' + [...s.slice(1)].map((c) => c + c).join('');
-    return [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16));
-  }
-  const m = s.match(/[\d.]+/g);
-  return m ? m.slice(0, 3).map(Number) : [0, 0, 0];
-}
-const mix = (a, b, t) => { const A = rgbOf(a), B = rgbOf(b); return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',')})`; };
-
-/* ── geometry helpers (country framing + point-in-country fallback) ── */
+/* ── country geometry ── */
+// longitudes made continuous across ±180°
 function unwrap(ring) {
   const out = []; let prev = null, off = 0;
   for (const [lon, lat] of ring) {
@@ -34,26 +36,28 @@ function unwrap(ring) {
   }
   return out;
 }
-// make a feature's longitudes continuous across ±180°, otherwise a 179° → -179° edge is drawn the long way round the planet
-function unwrapFeature(f) {
-  const g = f.geometry;
-  if (g?.type === 'Polygon') g.coordinates = g.coordinates.map(unwrap);
-  else if (g?.type === 'MultiPolygon') g.coordinates = g.coordinates.map((p) => p.map(unwrap));
-  return f;
-}
 function bboxOf(rings) {
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (const r of rings) for (const [x, y] of r) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
   return [x0, x1, y0, y1];
+}
+// a ring as unit vectors, with a bounding cap so off-screen rings are skipped
+function outline(ring) {
+  const p = new Float32Array(ring.length * 3);
+  let cx = 0, cy = 0, cz = 0;
+  ring.forEach(([lon, lat], i) => { const v = vec(lon, lat); p.set(v, i * 3); cx += v[0]; cy += v[1]; cz += v[2]; });
+  const l = Math.hypot(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
+  let min = 1;
+  for (let i = 0; i < p.length; i += 3) min = Math.min(min, p[i] * cx + p[i + 1] * cy + p[i + 2] * cz);
+  return { p, c: [cx, cy, cz], rad: Math.acos(clamp(min, -1, 1)) };
 }
 function makeCountry(f, idx) {
   const g = f.geometry;
   const polys = !g ? [] : g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
   const rings = polys.flat().map(unwrap);
   const main = polys.map((p) => unwrap(p[0])).sort((a, b) => b.length - a.length)[0] || [[0, 0]];
-  let [x0, x1, y0, y1] = bboxOf([main]);
-  if (x0 > 180) { x0 -= 360; x1 -= 360; } else if (x1 < -180) { x0 += 360; x1 += 360; }
-  return { idx, en: f.properties?.name || '', rings, bbox: bboxOf(rings), main: [x0, y0, x1, y1], name: '', cities: [] };
+  const [x0, x1, y0, y1] = bboxOf([main]);
+  return { idx, en: f.properties?.name || '', rings, lines: rings.map(outline), bbox: bboxOf(rings), main: [x0, y0, x1, y1], name: '', cities: [] };
 }
 function contains(c, lon, lat) {
   const [x0, x1, y0, y1] = c.bbox;
@@ -72,137 +76,266 @@ function contains(c, lon, lat) {
   }
   return false;
 }
-// angular distance between two lon/lat points, in degrees
-function arc(a, b) {
-  const p1 = a[1] * DEG, p2 = b[1] * DEG, dl = (b[0] - a[0]) * DEG;
-  return Math.acos(clamp(Math.sin(p1) * Math.sin(p2) + Math.cos(p1) * Math.cos(p2) * Math.cos(dl), -1, 1)) / DEG;
-}
-const waitForMapLibre = () => window.maplibregl ? Promise.resolve(window.maplibregl)
-  : new Promise((res, rej) => {
-      const t0 = performance.now();
-      const tick = () => window.maplibregl ? res(window.maplibregl) : performance.now() - t0 > 15000 ? rej(new Error('MapLibre yüklenemedi')) : setTimeout(tick, 50);
-      tick();
-    });
-const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, describe, reduced }) {
-  const ML = await waitForMapLibre();
   const host = wrap.querySelector('.globe-canvas');
-  // whole globe fills ~88% of the frame (globe diameter ≈ 172px at zoom 0)
-  HOME_Z = clamp(Math.log2((Math.min(wrap.clientWidth, wrap.clientHeight) * 0.88) / 172), 0.3, 2);
   const layer = wrap.querySelector('.pins');
 
   /* ── data ── */
-  const world50 = await fetch(ATLAS_50).then((r) => r.json());
-  const feats = topojson.feature(world50, world50.objects.countries).features;
-  const countries = feats.map(makeCountry);
-  feats.forEach((f, i) => { f.id = i; f.properties = { name: f.properties?.name || '' }; unwrapFeature(f); });
+  const world = await fetch(ATLAS).then((r) => r.json());
+  const countries = topojson.feature(world, world.objects.countries).features.map(makeCountry);
   const byEn = new Map(countries.map((k) => [k.en, k]));
-  const countryOf = cities.map((c) => byEn.get(c.adm0) || countries.find((k) => contains(k, c.lon, c.lat)) || null);
+  const antarctica = byEn.get('Antarctica');
+  const findCountry = (lon, lat) => (lat < -84 ? antarctica : countries.find((k) => contains(k, lon, lat))) || null;
+  const countryOf = cities.map((c) => byEn.get(c.adm0) || findCountry(c.lon, c.lat));
   countryOf.forEach((k, i) => { if (k) { k.cities.push(cities[i]); if (!k.name && cities[i].adm0) k.name = cities[i].country; } });
   for (const k of countries) k.name ||= k.cities[0]?.country || k.en;
   const indexOf = new Map(cities.map((c, i) => [c.id, i]));
-  const cityData = {
-    type: 'FeatureCollection',
-    features: cities.map((c, i) => ({ type: 'Feature', id: i, geometry: { type: 'Point', coordinates: [c.lon, c.lat] }, properties: { top: c.top || 0, ph: Math.random() * Math.PI * 2 } })),
-  };
+  const cityVec = cities.map((c) => vec(c.lon, c.lat));
 
-  /* ── palette from theme tokens ── */
-  let pal;
-  const readPalette = () => {
-    const dark = document.documentElement.classList.contains('dark');
-    // dark mode: sea a step lighter than the page so the globe's edge reads against space
-    const ocean = dark ? mix(css('--background'), css('--card'), 0.55) : css('--card');
+  const canvas = document.createElement('canvas');
+  canvas.tabIndex = 0;
+  canvas.setAttribute('role', 'application');
+  canvas.setAttribute('aria-label', 'Dünya küresi. Ok tuşlarıyla döndür, artı ve eksiyle yakınlaştır.');
+  host.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+
+  /* ── palette from theme tokens, resolved to concrete colours ── */
+  const probe = document.createElement('i'); probe.hidden = true; wrap.appendChild(probe);
+  const token = (n) => { probe.style.color = `var(${n})`; return getComputedStyle(probe).color; };
+  let pal, face;
+  function readPalette() {
     pal = {
-      dark, ocean,
-      land: css('--accent'),
-      landHover: mix(css('--accent'), css('--primary'), 0.25),
-      visited: mix(css('--accent'), css('--primary'), dark ? 0.55 : 0.6),
-      grid: css('--border'),
-      fg: css('--foreground'), card: css('--card'), primary: css('--primary'),
-      low: css('--muted-foreground'), mid: css('--chart-4'), good: css('--chart-2'),
+      ink: token('--primary'), visited: token('--globe-visited'), paper: token('--globe-bg'),
+      low: token('--pin-low'), mid: token('--pin-mid'), good: token('--pin-good'), top: token('--pin-top'),
     };
-  };
-  readPalette();
-
-  /* ── map ── */
-  const map = new ML.Map({
-    container: host,
-    style: { version: 8, projection: { type: 'globe' }, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': 'rgba(0,0,0,0)' } }] },
-    center: [28, 36], zoom: reduced ? HOME_Z : 0.7,
-    minZoom: Math.min(0.7, HOME_Z), maxZoom: 9.5,
-    attributionControl: false,
-    renderWorldCopies: false,
-    maxPitch: 0,
-    fadeDuration: 0,
-  });
-  map.dragRotate.disable();
-  map.touchZoomRotate.disableRotation();
-  map.keyboard.disableRotation?.();
-  await new Promise((r) => map.once('load', r));
-  try { map.setProjection({ type: 'globe' }); } catch (e) {}
-
-  map.addSource('countries', { type: 'geojson', data: { type: 'FeatureCollection', features: feats }, tolerance: 0.2 });
-  map.addSource('cities', { type: 'geojson', data: cityData });
-
-  const S = (k) => ['boolean', ['feature-state', k], false];
-  const hover = S('hover'), rated = S('rated'), focus = S('focus'), dim = S('dim');
-  const top1 = ['all', focus, ['==', ['get', 'top'], 1]];
-  const top3 = ['all', focus, ['>', ['get', 'top'], 0]];
-  // dot radius in px; grows gently with zoom
-  const R = (s) => ['case', hover, 6.2 * s, top1, 9 * s, top3, 7.4 * s, rated, 5.2 * s, focus, 3.4 * s, 2.8 * s];
-  const vis = (near) => ['interpolate', ['linear'], ['zoom'], CITY_Z - 0.6, ['case', rated, 1, hover, 1, 0], CITY_Z, near];
-  const glowOpacity = () => {
-    const b = (v) => v;
-    return ['interpolate', ['linear'], ['zoom'],
-      CITY_Z - 0.6, ['case', hover, 0.9, rated, b(0.6), 0],
-      CITY_Z, ['case', hover, 0.9, rated, b(0.6), top3, b(0.5), focus, b(0.22), dim, 0, b(0.12)]];
-  };
-
-  // antialias off: on a globe it outlines every internal tile seam; borders are drawn as their own lines
-  map.addLayer({ id: 'land', type: 'fill', source: 'countries', paint: { 'fill-antialias': false } });
-  map.addLayer({ id: 'borders', type: 'line', source: 'countries', layout: { 'line-join': 'round' },
-    paint: { 'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.5, 3, 1, 6, 1.6, 9, 2.2] } });
-  map.addLayer({ id: 'focus-line', type: 'line', source: 'countries', layout: { 'line-join': 'round' },
-    paint: { 'line-width': ['interpolate', ['linear'], ['zoom'], 0, 1.4, 5, 2.6, 9, 3.4], 'line-opacity': ['case', S('focus'), 1, S('hover'), 0.55, 0] } });
-  map.addLayer({ id: 'city-glow', type: 'circle', source: 'cities',
-    paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, ['*', 3, R(0.9)], 5, ['*', 3, R(1.1)], 9, ['*', 3, R(1.4)]], 'circle-blur': 1, 'circle-opacity': glowOpacity(), 'circle-pitch-alignment': 'map' } });
-  map.addLayer({ id: 'city-dot', type: 'circle', source: 'cities',
-    paint: {
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, R(0.9), 5, R(1.1), 9, R(1.4)],
-      'circle-stroke-width': ['case', top3, 2.4, rated, 1.6, 1.1],
-      'circle-opacity': vis(['case', rated, 1, hover, 1, dim, 0.3, 0.92]),
-      'circle-stroke-opacity': vis(['case', rated, 1, hover, 1, dim, 0.3, 0.95]),
-      'circle-pitch-alignment': 'map',
-    } });
-
-  function paintAll() {
-    // in globe mode the background layer paints the sphere itself (poles included), not the space around it
-    map.setPaintProperty('bg', 'background-color', pal.ocean);
-    map.setPaintProperty('land', 'fill-color', ['case', S('hover'), pal.landHover, S('visited'), pal.visited, pal.land]);
-    map.setPaintProperty('borders', 'line-color', pal.ocean);
-    map.setPaintProperty('focus-line', 'line-color', pal.primary);
-    map.setPaintProperty('city-glow', 'circle-color', pal.primary);
-    map.setPaintProperty('city-dot', 'circle-color', ['case', hover, pal.primary,
-      rated, ['match', ['coalesce', ['feature-state', 'tier'], ''], 'low', pal.low, 'mid', pal.mid, 'good', pal.good, pal.primary],
-      pal.fg]);
-    map.setPaintProperty('city-dot', 'circle-stroke-color', pal.card);
-    // MapLibre's own atmosphere is blue and rings the poles; the frame's CSS glow does that job
-    // (no setSky: MapLibre's atmosphere is blue, rings the poles and errors in this setup)
+    face = getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim() || 'sans-serif';
+    dirty = true;
   }
-  paintAll();
+
+  /* ── camera (orthographic) ── */
+  let W = 0, H = 0, dpr = 1, dirty = true;
+  const cam = { lon: HOME.lon, lat: HOME.lat, z: HOME.z };
+  const view = { R: 1, cl: 1, sl: 0, cp: 1, sp: 0, ang: Math.PI / 2 };
+  function aim() {
+    view.R = Math.min(W, H) * 0.42 * cam.z;
+    view.cl = Math.cos(cam.lon * DEG); view.sl = Math.sin(cam.lon * DEG);
+    view.cp = Math.cos(cam.lat * DEG); view.sp = Math.sin(cam.lat * DEG);
+    const half = Math.hypot(W, H) / 2;
+    view.ang = half >= view.R ? Math.PI / 2 : Math.asin(half / view.R);
+  }
+  function project(v) {
+    const x = v[0] * view.cl - v[2] * view.sl, t = v[0] * view.sl + v[2] * view.cl;
+    return { x: W / 2 + x * view.R, y: H / 2 - (v[1] * view.cp - t * view.sp) * view.R, z: v[1] * view.sp + t * view.cp };
+  }
+  function unproject(px, py) {
+    const x = (px - W / 2) / view.R, y = (H / 2 - py) / view.R, q = 1 - x * x - y * y;
+    if (q <= 0.002) return null;
+    const z = Math.sqrt(q), Y = y * view.cp + z * view.sp, t = z * view.cp - y * view.sp;
+    return { lat: Math.asin(clamp(Y, -1, 1)) / DEG, lon: wrapLon(cam.lon + Math.atan2(x, t) / DEG) };
+  }
+
+  /* ── letter grid ── */
+  // which country each point of a row falls in: one scanline across every polygon
+  const rowCache = new Map();
+  function scanRow(level, r, lat, n) {
+    const key = level * 1e6 + r;
+    let row = rowCache.get(key);
+    if (row) return row;
+    row = new Int16Array(n).fill(lat < -84 && antarctica ? antarctica.idx : -1);
+    for (const k of countries) {
+      if (lat < k.bbox[2] || lat > k.bbox[3]) continue;
+      const xs = [];
+      for (const ring of k.rings) {
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const a = ring[i], b = ring[j];
+          if ((a[1] > lat) !== (b[1] > lat)) xs.push(((b[0] - a[0]) * (lat - a[1])) / (b[1] - a[1]) + a[0]);
+        }
+      }
+      xs.sort((a, b) => a - b);
+      for (let s = 0; s + 1 < xs.length; s += 2) {
+        const i1 = Math.floor(((xs[s + 1] + 180) / 360) * n);
+        for (let i = Math.ceil(((xs[s] + 180) / 360) * n); i <= i1; i++) row[mod(i, n)] = k.idx;
+      }
+    }
+    if (rowCache.size > 1500) rowCache.clear();
+    rowCache.set(key, row);
+    return row;
+  }
+  function buildGrid(level) {
+    const step = STEP0 / 2 ** level;
+    const full = view.ang * 1.35 >= Math.PI / 2;
+    const ang = full ? 90 : (view.ang * 1.35) / DEG;
+    const lat0 = full ? -86 : Math.max(-86, cam.lat - ang), lat1 = full ? 86 : Math.min(86, cam.lat + ang);
+    const polar = full || Math.abs(cam.lat) + ang >= 89;
+    const dLon = polar ? 180 : Math.asin(clamp(Math.sin(ang * DEG) / view.cp, -1, 1)) / DEG;
+    const pos = [], land = [], chr = [];
+    for (let r = Math.ceil((lat0 + 86) / step); -86 + r * step <= lat1; r++) {
+      const lat = -86 + r * step;
+      const n = Math.max(1, Math.round(98 * DENSITY * 2 ** level * Math.cos(lat * DEG)));
+      const row = scanRow(level, r, lat, n);
+      const a = polar ? 0 : Math.ceil(((cam.lon - dLon + 180) / 360) * n);
+      const b = polar ? n - 1 : Math.floor(((cam.lon + dLon + 180) / 360) * n);
+      for (let k = a; k <= b; k++) {
+        const i = mod(k, n), c = row[i], odd = (i + r) & 1;
+        if (c < 0 && odd) continue;
+        const v = vec(-180 + (360 * i) / n, lat);
+        pos.push(v[0], v[1], v[2]); land.push(c);
+        chr.push(c >= 0 && !odd ? PHRASE[((i >> 1) + r * 5) % PHRASE.length] : '');
+      }
+    }
+    return { level, step, full, lon: cam.lon, lat: cam.lat, ang, pos, land, chr };
+  }
+  let grid = null, oldGrid = null, fade = 1;
+  function updateGrid() {
+    // hysteresis so a zoom resting between two pitches doesn't flicker
+    const want = Math.max(0, Math.log2(cam.z));
+    const level = grid && Math.abs(want - grid.level) < 0.6 ? grid.level : Math.round(want);
+    if (!grid || grid.level !== level) {
+      if (grid) { oldGrid = grid; fade = reduced ? 1 : 0; }
+      grid = buildGrid(level);
+    } else if (!grid.full) {
+      const moved = Math.max(Math.abs(cam.lat - grid.lat), Math.abs(wrapLon(cam.lon - grid.lon)) * view.cp);
+      if (moved + view.ang / DEG > grid.ang) grid = buildGrid(level);
+    }
+    if (fade >= 1) oldGrid = null;
+  }
 
   /* ── state ── */
   let focused = null, hoveredCountry = null, hoverCity = -1, ratedMap = new Map();
-  const fs = (source, id, state) => map.setFeatureState({ source, id }, state);
-
+  let visited = new Uint8Array(countries.length), tiers = [];
+  const ptr = { on: false, x: -1e9, y: -1e9 };
   function refresh() {
     ratedMap = getRated();
-    cities.forEach((c, i) => {
-      const rec = ratedMap.get(c.id);
-      fs('cities', i, { rated: !!rec, tier: rec ? tierOf(rec) : '' });
+    tiers = cities.map((c) => { const rec = ratedMap.get(c.id); return rec ? tierOf(rec) : ''; });
+    visited = Uint8Array.from(countries, (k) => (k.cities.some((c) => ratedMap.has(c.id)) ? 1 : 0));
+    dirty = true;
+  }
+
+  /* ── drawing ── */
+  const LEVELS = 8;
+  const bucket = () => Array.from({ length: LEVELS * 2 }, () => []);
+  const sea = bucket(), soil = bucket(), type = bucket();   // second half of each: visited countries
+  const boosted = [];                                        // letters of the hovered country
+  function drawGrid(g, alpha) {
+    for (const b of [sea, soil, type]) for (const a of b) a.length = 0;
+    boosted.length = 0;
+    const { R, cl, sl, cp, sp } = view;
+    const u = Math.min(W, H), pitch = g.step * DEG * R;
+    const lit = ptr.on && !dragging, lr = u * 0.2;
+    const { pos, land, chr } = g;
+    for (let i = 0, q = 0; i < land.length; i++, q += 3) {
+      const X = pos[q], Y = pos[q + 1], Z = pos[q + 2];
+      const t = X * sl + Z * cl, z = Y * sp + t * cp;
+      if (z <= 0.02) continue;
+      const x = X * cl - Z * sl;
+      const px = W / 2 + x * R, py = H / 2 - (Y * cp - t * sp) * R;
+      if (px < -20 || py < -20 || px > W + 20 || py > H + 20) continue;
+      let glow = 0;
+      if (lit) { const d = Math.hypot(px - ptr.x, py - ptr.y); if (d < lr) glow = 1 - d / lr; }
+      const c = land[i];
+      let depth = Math.min(0.999, z + glow * 0.55);
+      if (focused && c !== focused.idx) depth *= 0.3;
+      const lv = (depth * LEVELS) | 0;
+      if (c < 0) { sea[lv].push(px, py); continue; }
+      const hot = hoveredCountry?.idx === c;
+      const at = (hot ? LEVELS - 1 : lv) + (visited[c] ? LEVELS : 0);
+      if (!chr[i]) { soil[at].push(px, py); continue; }
+      (hot ? boosted : type[at]).push(px, py, Math.atan2(-sp * x, t), chr[i], visited[c]);
+    }
+
+    // with every city on the map the letters step back, so the dots stay readable
+    const quiet = alpha * (cam.z >= CITY_Z ? 0.62 : 1);
+    const dot = Math.max(0.7, pitch * 0.091);
+    const dots = (list, base, gain, grow) => list.forEach((a, k) => {
+      if (!a.length) return;
+      const z = ((k % LEVELS) + 0.5) / LEVELS, s = dot * grow * (0.55 + 0.75 * z);
+      ctx.fillStyle = k >= LEVELS ? pal.visited : pal.ink;
+      ctx.globalAlpha = quiet * (base + gain * z);
+      ctx.beginPath();
+      for (let i = 0; i < a.length; i += 2) ctx.rect(a[i] - s / 2, a[i + 1] - s / 2, s, s);
+      ctx.fill();
     });
-    for (const k of countries) fs('countries', k.idx, { visited: k.cities.some((c) => ratedMap.has(c.id)) });
+    dots(sea, 0.1, 0.22, 1);
+    dots(soil, 0.34, 0.46, 1.7);
+
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const size = pitch * 0.862 * GLYPH;
+    const write = (a, px, al) => {
+      if (!a.length) return;
+      ctx.font = `700 ${px.toFixed(2)}px ${face}`;
+      ctx.globalAlpha = al;
+      for (let i = 0; i < a.length; i += 5) {
+        const cs = Math.cos(a[i + 2]) * dpr, sn = Math.sin(a[i + 2]) * dpr;
+        ctx.fillStyle = a[i + 4] ? pal.visited : pal.ink;
+        ctx.setTransform(cs, sn, -sn, cs, a[i] * dpr, a[i + 1] * dpr);
+        ctx.fillText(a[i + 3], 0, 0);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    type.forEach((a, k) => { const z = ((k % LEVELS) + 0.5) / LEVELS; write(a, size * (0.42 + 0.58 * z), quiet * (0.28 + 0.72 * z ** 0.6)); });
+    write(boosted, size * 1.18, alpha);
+    ctx.globalAlpha = 1;
+  }
+
+  function strokeCountry(k, width, alpha) {
+    const { R, cl, sl, cp, sp, ang } = view;
+    ctx.beginPath();
+    for (const { p, c, rad } of k.lines) {
+      const facing = c[1] * sp + (c[0] * sl + c[2] * cl) * cp;
+      if (Math.acos(clamp(facing, -1, 1)) > ang + rad) continue;
+      let pen = false;
+      for (let i = 0; i < p.length; i += 3) {
+        const t = p[i] * sl + p[i + 2] * cl;
+        if (p[i + 1] * sp + t * cp <= 0.01) { pen = false; continue; }
+        const x = W / 2 + (p[i] * cl - p[i + 2] * sl) * R, y = H / 2 - (p[i + 1] * cp - t * sp) * R;
+        if (pen) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+        pen = true;
+      }
+    }
+    ctx.lineWidth = width; ctx.lineJoin = 'round'; ctx.strokeStyle = pal.ink; ctx.globalAlpha = alpha;
+    ctx.stroke(); ctx.globalAlpha = 1;
+  }
+
+  const cityAlpha = () => clamp((Math.log2(cam.z) - Math.log2(CITY_Z) + 0.5) * 2, 0, 1);
+  function disc(x, y, r, fill, alpha = 1) { ctx.globalAlpha = alpha; ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+  function drawCities() {
+    const near = cityAlpha(), grow = 1 + Math.min(0.45, Math.log2(Math.max(1, cam.z)) * 0.09);
+    const rated = [];
+    cities.forEach((c, i) => {
+      if (tiers[i]) { rated.push(i); return; }
+      if (!near && i !== hoverCity) return;
+      const p = project(cityVec[i]);
+      if (p.z < 0.05 || p.x < -10 || p.y < -10 || p.x > W + 10 || p.y > H + 10) return;
+      const own = focused && countryOf[i] === focused;
+      const r = (i === hoverCity ? 6 : own && c.top === 1 ? 6 : own && c.top ? 5 : own ? 3.4 : 2.6) * grow;
+      const a = i === hoverCity ? 1 : near * (focused && !own ? 0.3 : 1);
+      disc(p.x, p.y, r + 1.6, pal.paper, a);
+      disc(p.x, p.y, r, pal.ink, a);
+    });
+    // rated cities are the component's pins: a ring with a dot
+    for (const i of rated) {
+      const p = project(cityVec[i]);
+      if (p.z < 0.02) continue;
+      const r = (i === hoverCity ? 9.5 : 7.5) * grow * (0.6 + 0.4 * p.z), col = pal[tiers[i]] || pal.ink;
+      disc(p.x, p.y, r + 2, pal.paper);
+      disc(p.x, p.y, r * 0.48, col);
+      ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 7);
+      ctx.lineWidth = 2; ctx.strokeStyle = col; ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (oldGrid) drawGrid(oldGrid, 1 - fade);
+    drawGrid(grid, oldGrid ? fade : 1);
+    const near = cityAlpha();
+    if (near) for (const k of countries) if (k !== focused && k !== hoveredCountry) strokeCountry(k, 0.8, near * 0.28);
+    if (hoveredCountry && hoveredCountry !== focused) strokeCountry(hoveredCountry, 1.2, 0.6);
+    if (focused) strokeCountry(focused, 1.8, 0.95);
+    drawCities();
   }
 
   /* ── DOM chrome ── */
@@ -218,20 +351,16 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
 
   function setFocused(k) {
     if (focused === k) return;
-    if (focused) fs('countries', focused.idx, { focus: false });
-    focused = k;
-    if (k) fs('countries', k.idx, { focus: true });
-    cities.forEach((c, i) => fs('cities', i, { focus: !!k && countryOf[i] === k, dim: !!k && countryOf[i] !== k }));
+    focused = k; dirty = true;
+    setHoverCountry(null);   // its tooltip still says "click to zoom"
     wrap.classList.toggle('has-focus', !!k);
     crumb.querySelector('.crumb-here').textContent = k ? k.name : '';
     if (k) { crumb.classList.remove('pop'); void crumb.offsetWidth; crumb.classList.add('pop'); }
   }
   function setHoverCountry(k, x, y) {
     if (k !== hoveredCountry) {
-      if (hoveredCountry) fs('countries', hoveredCountry.idx, { hover: false });
-      hoveredCountry = k;
+      hoveredCountry = k; dirty = true;
       if (k) {
-        fs('countries', k.idx, { hover: true });
         const n = k.cities.length, r = k.cities.filter((c) => ratedMap.has(c.id)).length;
         tip.innerHTML = `<b>${esc(k.name)}</b><i>${n ? `${n} şehir${r ? ` · ${r} puanlandı` : ''}` : 'Listede şehir yok'}</i>${k === focused ? '' : '<em>Yakınlaştırmak için tıkla</em>'}`;
       }
@@ -239,7 +368,7 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     }
     if (k) {
       // stay inside the frame: flip to the cursor's left / above near the right / bottom edge
-      const W = wrap.clientWidth, H = wrap.clientHeight, w = tip.offsetWidth, h = tip.offsetHeight;
+      const w = tip.offsetWidth, h = tip.offsetHeight;
       const left = x + 14 + w > W - 8 ? x - w - 14 : x + 14;
       const top = y + 18 + h > H - 8 ? y - h - 14 : y + 18;
       let tx = Math.max(8, left), ty = Math.max(8, top);
@@ -250,10 +379,8 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   }
   function setHoverCity(i) {
     if (i === hoverCity) return;
-    if (hoverCity >= 0) fs('cities', hoverCity, { hover: false });
-    hoverCity = i;
+    hoverCity = i; dirty = true;
     if (i >= 0) {
-      fs('cities', i, { hover: true });
       const c = cities[i], rec = ratedMap.get(c.id);
       card.innerHTML = `<b>${esc(c.name)}</b><i>${esc(c.country)}</i>${describe(rec) ? `<em>${esc(describe(rec))}</em>` : ''}`;
       card.dataset.top = c.top && focused === countryOf[i] ? c.top : '';
@@ -261,58 +388,47 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
       card.classList.remove('in'); void card.offsetWidth; card.classList.add('in');
       place();
     } else { card.hidden = true; halo.hidden = true; }
-    map.getCanvas().style.cursor = i >= 0 || hoveredCountry ? 'pointer' : '';
   }
+  const clearHover = () => { setHoverCity(-1); setHoverCountry(null); canvas.style.cursor = ''; };
 
   /* ── picking ── */
-  const pickable = (i) => ratedMap.has(cities[i].id) || map.getZoom() >= CITY_Z - 0.2;
-  function cityAt(pt, slop = 0) {
-    const r = 9 + slop;
-    const hits = map.queryRenderedFeatures([[pt.x - r, pt.y - r], [pt.x + r, pt.y + r]], { layers: ['city-dot'] });
-    let best = -1, bd = Infinity;
-    for (const f of hits) {
-      const i = f.id; if (!pickable(i)) continue;
-      const p = map.project([cities[i].lon, cities[i].lat]);
-      const d = Math.hypot(p.x - pt.x, p.y - pt.y);
+  function cityAt(x, y, slop = 0) {
+    const all = cam.z >= CITY_Z * 0.9;
+    let best = -1, bd = 11 + slop;
+    for (let i = 0; i < cities.length; i++) {
+      if (!all && !tiers[i]) continue;
+      const p = project(cityVec[i]);
+      if (p.z < 0.05) continue;
+      const d = Math.hypot(p.x - x, p.y - y);
       if (d < bd) { bd = d; best = i; }
     }
     return best;
   }
-  const countryAt = (pt) => { const f = map.queryRenderedFeatures(pt, { layers: ['land'] })[0]; return f ? countries[f.id] || null : null; };
-
-  let dragging = false, lastTouch = performance.now();
-  map.on('mousemove', (e) => {
-    if (dragging) return;
-    const i = cityAt(e.point);
+  const countryAt = (x, y) => { const g = unproject(x, y); return g && findCountry(g.lon, g.lat); };
+  function hoverAt(x, y) {
+    const i = cityAt(x, y), k = i >= 0 ? null : countryAt(x, y);
     setHoverCity(i);
-    map.getCanvas().style.cursor = i >= 0 ? 'pointer' : '';
-    setHoverCountry(i >= 0 ? null : countryAt(e.point), e.point.x, e.point.y);
-    if (i < 0 && hoveredCountry) map.getCanvas().style.cursor = 'pointer';
-  });
-  map.getCanvas().addEventListener('mouseleave', () => { setHoverCity(-1); setHoverCountry(null); });
-  map.on('click', (e) => {
-    const touch = e.originalEvent?.pointerType === 'touch' || e.originalEvent?.sourceCapabilities?.firesTouchEvents;
-    const i = cityAt(e.point, touch ? 8 : 0);
+    setHoverCountry(k, x, y);
+    canvas.style.cursor = i >= 0 || k ? 'pointer' : '';
+  }
+  function clickAt(x, y, touch) {
+    const i = cityAt(x, y, touch ? 8 : 0);
     if (i >= 0) { pulse(i); setTimeout(() => onPick(cities[i]), reduced ? 0 : 160); return; }
-    const k = countryAt(e.point);
+    const k = countryAt(x, y);
     if (k) focusCountry(k);
-  });
-  map.on('dragstart', () => { dragging = true; wrap.classList.add('dragging'); setHoverCity(-1); setHoverCountry(null); });
-  map.on('dragend', () => { dragging = false; wrap.classList.remove('dragging'); });
-  for (const ev of ['mousedown', 'touchstart', 'wheel']) map.getCanvas().addEventListener(ev, () => { lastTouch = performance.now(); }, { passive: true });
+  }
 
   /* ── positioned overlays (card, halo, pulses) ── */
   const pulses = [];
-  const onFront = (c) => arc([map.getCenter().lng, map.getCenter().lat], [c.lon, c.lat]) < 80;
-  function placeAt(node, c) {
-    const p = map.project([c.lon, c.lat]);
+  function placeAt(node, i) {
+    const p = project(cityVec[i]);
     node.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px)`;
-    node.style.visibility = onFront(c) ? 'visible' : 'hidden';
+    node.style.visibility = p.z > 0.1 ? 'visible' : 'hidden';
   }
   // hover card: centred above the dot, but clamped inside the frame and flipped below near the top
-  function placeCard(c) {
-    const p = map.project([c.lon, c.lat]);
-    const W = wrap.clientWidth, w = card.offsetWidth, h = card.offsetHeight;
+  function placeCard(i) {
+    const p = project(cityVec[i]);
+    const w = card.offsetWidth, h = card.offsetHeight;
     const left = clamp(p.x - w / 2, 8, Math.max(8, W - w - 8));
     let top = p.y - h - 16;
     const below = top < 8;
@@ -320,81 +436,180 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     card.classList.toggle('below', below);
     card.style.setProperty('--ax', `${clamp(p.x - left, 12, w - 12)}px`);
     card.style.transform = `translate(${left.toFixed(1)}px, ${top.toFixed(1)}px)`;
-    card.style.visibility = onFront(c) ? 'visible' : 'hidden';
+    card.style.visibility = p.z > 0.1 ? 'visible' : 'hidden';
   }
   function place() {
-    if (hoverCity >= 0) { placeCard(cities[hoverCity]); placeAt(halo, cities[hoverCity]); }
-    for (const { i, p } of pulses) placeAt(p, cities[i]);
+    if (hoverCity >= 0) { placeCard(hoverCity); placeAt(halo, hoverCity); }
+    for (const { i, p } of pulses) placeAt(p, i);
   }
-  map.on('move', place);
   function pulse(i, kind = 'pulse') {
     const p = el(`city-pulse ${kind}`); layer.appendChild(p);
-    const item = { i, p }; pulses.push(item); placeAt(p, cities[i]);
+    const item = { i, p }; pulses.push(item); placeAt(p, i);
     setTimeout(() => { p.remove(); pulses.splice(pulses.indexOf(item), 1); }, 1400);
   }
 
-  /* ── camera: moves in, never jumps out on its own ── */
-  const dur = (ms) => (reduced ? 0 : ms);
+  /* ── camera moves ── */
+  let tween = null, zoomTo = null, velLon = 0, velLat = 0;
+  function ease(to, ms, done) {
+    zoomTo = null; velLon = velLat = 0;
+    const from = { ...cam };
+    const end = { lon: from.lon + wrapLon((to.lon ?? from.lon) - from.lon), lat: clamp(to.lat ?? from.lat, -85, 85), z: clamp(to.z ?? from.z, MIN_Z, MAX_Z) };
+    tween = { from, end, t0: performance.now(), ms: reduced ? 1 : ms, done };
+  }
   function focusCountry(k) {
     setFocused(k);
-    const [x0, y0, x1, y1] = k.main;
-    let cam = null;
-    try { cam = map.cameraForBounds([[x0, y0], [x1, y1]], { padding: Math.min(wrap.clientWidth, wrap.clientHeight) * 0.14 }); } catch (e) {}
-    const span = Math.max((x1 - x0) * Math.cos(((y0 + y1) / 2) * DEG), y1 - y0, 0.5);
-    const z = clamp(cam?.zoom ?? Math.log2(300 / span), CITY_Z, 7.5);
-    const center = cam?.center ?? [(x0 + x1) / 2, (y0 + y1) / 2];
-    map.easeTo({ center, zoom: Math.max(map.getZoom(), z), duration: dur(1300), easing: easeInOut });
+    const [x0, y0, x1, y1] = k.main, lat = (y0 + y1) / 2, R0 = Math.min(W, H) * 0.42;
+    const w = Math.max((x1 - x0) * Math.cos(lat * DEG), 0.4) * DEG, h = Math.max(y1 - y0, 0.4) * DEG;
+    const z = clamp(Math.min((W * 0.72) / w, (H * 0.72) / h) / R0, CITY_Z, 30);
+    ease({ lon: (x0 + x1) / 2, lat, z: Math.max(cam.z, z) }, 1300);
   }
   function flyTo(c, done) {
     const i = indexOf.get(c.id);
     if (i != null && countryOf[i]) setFocused(countryOf[i]);
-    map.easeTo({ center: [c.lon, c.lat], zoom: Math.max(map.getZoom(), 5.4), duration: dur(1400), easing: easeInOut });
-    map.once('moveend', () => { if (i != null) pulse(i); done?.(); });
+    ease({ lon: c.lon, lat: c.lat, z: Math.max(cam.z, 12) }, 1400, () => { if (i != null) pulse(i); done?.(); });
   }
-  function goWorld() { setFocused(null); map.easeTo({ zoom: HOME_Z, duration: dur(1000) }); }
-  function reset() { setFocused(null); map.easeTo({ center: [30, 30], zoom: HOME_Z, duration: dur(1100) }); }
-  function zoom(f) { if (f < 1) map.zoomIn({ duration: dur(400) }); else map.zoomOut({ duration: dur(400) }); }
+  function goWorld() { setFocused(null); ease({ z: HOME.z }, 1000); }
+  function reset() { setFocused(null); ease(HOME, 1100); }
+  function zoomBy(f, x = null, y = null) {
+    tween = null;
+    zoomTo = { z: clamp((zoomTo?.z ?? cam.z) * f, MIN_Z, MAX_Z), x, y };
+  }
+  const zoom = (f) => zoomBy(f < 1 ? 1.8 : 1 / 1.8);
   function stamp(id) { const i = indexOf.get(id); if (i != null) pulse(i, 'stamp'); }
 
-  map.on('zoomend', () => {
-    const z = map.getZoom();
-    if (focused && z < CITY_Z - 0.5) setFocused(null);
-    wrap.dataset.zoom = z >= CITY_Z ? '2' : '1';
-    if (z >= DETAIL_Z) loadDetail();
+  /* ── input ── */
+  const touches = new Map();
+  let dragging = false, press = null, lastTouch = -1e9, pinch = 0;
+  const local = (e) => { const b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+  function turn(dx, dy) {
+    const dLon = -dx / view.R / Math.max(0.25, view.cp), dLat = dy / view.R;
+    cam.lon = wrapLon(cam.lon + dLon / DEG);
+    cam.lat = clamp(cam.lat + dLat / DEG, -85, 85);
+    dirty = true; aim();
+    return [dLon, dLat];
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button) return;
+    const p = local(e);
+    touches.set(e.pointerId, p); canvas.setPointerCapture(e.pointerId);
+    tween = null; zoomTo = null; velLon = velLat = 0;
+    press = touches.size === 1 ? { ...p, moved: false, t: performance.now() } : null;
+    pinch = 0;
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    const p = local(e), was = touches.get(e.pointerId);
+    const mouse = e.pointerType !== 'touch';
+    if (mouse) { ptr.on = true; ptr.x = p.x; ptr.y = p.y; dirty = true; }
+    if (!was) { if (mouse) hoverAt(p.x, p.y); return; }
+    touches.set(e.pointerId, p);
+    if (touches.size === 2) {
+      const [a, b] = [...touches.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch) { zoomBy(d / pinch, (a.x + b.x) / 2, (a.y + b.y) / 2); }
+      pinch = d; press = null;
+      return;
+    }
+    if (press && !press.moved) {
+      if (Math.hypot(p.x - press.x, p.y - press.y) < 4) return;
+      press.moved = true;
+    }
+    if (!dragging) { dragging = true; wrap.classList.add('dragging'); clearHover(); }
+    const [dLon, dLat] = turn(p.x - was.x, p.y - was.y);
+    const now = performance.now(), dt = Math.max((now - (press?.t ?? now - 16)) / 1000, 1 / 240);
+    if (press) press.t = now;
+    const k = Math.min(1, dt / 0.07);
+    velLon += (clamp(dLon / dt, -9, 9) - velLon) * k;
+    velLat += (clamp(dLat / dt, -9, 9) - velLat) * k;
+  });
+  const release = (e) => {
+    const p = touches.get(e.pointerId);
+    if (!p) return;
+    touches.delete(e.pointerId); pinch = 0; lastTouch = performance.now();
+    if (touches.size) return;
+    if (press && !press.moved && e.type === 'pointerup') clickAt(p.x, p.y, e.pointerType === 'touch');
+    else if (press && lastTouch - press.t > 90) velLon = velLat = 0;   // held still before letting go
+    press = null; dragging = false; wrap.classList.remove('dragging');
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('pointerleave', () => { if (!dragging) { ptr.on = false; dirty = true; clearHover(); } });
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault(); lastTouch = performance.now();
+    const p = local(e), px = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+    zoomBy(Math.exp(-clamp(px, -240, 240) * (e.ctrlKey ? 0.01 : 0.0022)), p.x, p.y);
+  }, { passive: false });
+  canvas.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const step = { ArrowLeft: [70, 0], ArrowRight: [-70, 0], ArrowUp: [0, 70], ArrowDown: [0, -70] }[e.key];
+    if (step) { tween = null; turn(...step); } else if (e.key === '+' || e.key === '=') zoom(0.8); else if (e.key === '-') zoom(1.25); else return;
+    e.preventDefault(); lastTouch = performance.now();
   });
 
-  /* ── 1:10m borders once you look closely ── */
-  let detail = null;
-  function loadDetail() {
-    detail ||= fetch(ATLAS_10).then((r) => r.json()).then((w) => {
-      const hi = topojson.feature(w, w.objects.countries).features;
-      const idxByName = new Map(countries.map((k) => [k.en, k.idx]));
-      let extra = countries.length + 1000;
-      hi.forEach((f) => { const n = f.properties?.name || ''; f.id = idxByName.has(n) ? idxByName.get(n) : extra++; f.properties = { name: n }; unwrapFeature(f); });
-      map.getSource('countries').setData({ type: 'FeatureCollection', features: hi });
-      // feature-state is keyed by id; re-assert it on the new geometry
-      const f = focused; focused = null; setFocused(f);
-      refresh();
-    }).catch((e) => console.warn('Detaylı sınırlar yüklenemedi', e));
-  }
-
-  /* ── ambient: slow idle spin in world view ── */
-  // (no per-frame paint updates: restyling 2,500 points keeps the GPU busy and breaks rendering)
-  function tick(now) {
-    requestAnimationFrame(tick);
-    if (!reduced && !focused && hoverCity < 0 && !dragging && !map.isMoving() && now - lastTouch > 7000 && map.getZoom() < CITY_Z) {
-      const c = map.getCenter();
-      map.jumpTo({ center: [c.lng + 0.04, c.lat] });
+  /* ── frame loop ── */
+  let last = performance.now(), onScreen = true, raf = 0;
+  function step(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (tween) {
+      const { from, end, t0, ms, done } = tween, t = clamp((now - t0) / ms, 0, 1), k = easeInOut(t);
+      cam.lon = wrapLon(from.lon + (end.lon - from.lon) * k);
+      cam.lat = from.lat + (end.lat - from.lat) * k;
+      cam.z = from.z * (end.z / from.z) ** k;
+      dirty = true;
+      if (t >= 1) { tween = null; lastTouch = now; aim(); done?.(); }
+    } else if (zoomTo) {
+      const { z, x, y } = zoomTo;
+      const hold = x === null ? null : unproject(x, y);
+      cam.z *= (z / cam.z) ** (reduced ? 1 : Math.min(1, dt / 0.09));
+      if (Math.abs(z / cam.z - 1) < 0.002) { cam.z = z; zoomTo = null; }
+      aim();
+      // keep the point under the cursor where it is
+      const after = hold && unproject(x, y);
+      if (after) { cam.lon = wrapLon(cam.lon + wrapLon(hold.lon - after.lon)); cam.lat = clamp(cam.lat + hold.lat - after.lat, -85, 85); }
+      if (focused && cam.z < CITY_Z * 0.7) setFocused(null);
+      dirty = true;
+    } else if (!dragging && !touches.size) {
+      const spin = !reduced && !focused && !ptr.on && cam.z < SPIN_Z && now - lastTouch > 1500 && !document.querySelector('dialog[open]');
+      // the pointer brakes the idle spin quickly, so what you aim at stays under it; a flick still coasts
+      const brake = ptr.on && Math.abs(velLon) <= IDLE * 1.05 ? 0.12 : 0.45;
+      velLon += ((spin ? IDLE : 0) - velLon) * Math.min(1, dt / brake);
+      velLat *= Math.exp(-dt * SPEED * 6.6);
+      if (reduced) velLon = velLat = 0;
+      if (Math.abs(velLon) * view.R > 0.5 || Math.abs(velLat) * view.R > 0.5) {
+        cam.lon = wrapLon(cam.lon + (velLon * dt) / DEG);
+        cam.lat = clamp(cam.lat + (velLat * dt) / DEG, -85, 85);
+        dirty = true;
+        if (ptr.on) { aim(); hoverAt(ptr.x, ptr.y); }
+      }
+      if (spin) cam.lat += (HOME.lat - cam.lat) * Math.min(1, (dt * SPEED) / 4);
     }
+    if (oldGrid) { fade = Math.min(1, fade + dt / 0.28); dirty = true; }
+    if (!dirty || !W || !H) return;
+    dirty = false;
+    aim(); updateGrid(); draw(); place();
+    wrap.dataset.zoom = cam.z >= CITY_Z ? '2' : '1';
   }
-  requestAnimationFrame(tick);
+  function loop(now) { raf = requestAnimationFrame(loop); step(now); }
+  function run() {
+    cancelAnimationFrame(raf);
+    if (onScreen) { last = performance.now(); raf = requestAnimationFrame(loop); }
+  }
 
-  new MutationObserver(() => { readPalette(); paintAll(); }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-  new ResizeObserver(() => map.resize()).observe(wrap);
+  function resize() {
+    W = wrap.clientWidth; H = wrap.clientHeight; dpr = Math.min(devicePixelRatio || 1, 2);
+    if (!W || !H) return;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    if (grid && !grid.full) grid = null;
+    dirty = true; aim(); step(performance.now());
+  }
 
+  readPalette();
   refresh();
-  wrap.dataset.zoom = '1';
-  if (!reduced) map.easeTo({ zoom: HOME_Z, center: [30, 34], duration: 2000, easing: (t) => 1 - Math.pow(1 - t, 3) });
+  if (!reduced) { cam.lon = HOME.lon - 60; cam.z = MIN_Z; }
+  resize();
+  new MutationObserver(readPalette).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  new ResizeObserver(resize).observe(wrap);
+  new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; run(); }).observe(wrap);
+  document.fonts?.load(`700 16px ${face}`).then(() => { dirty = true; }).catch(() => {});
+  if (!reduced) ease(HOME, 1800);
 
   return { refresh, flyTo, zoom, reset, stamp };
 }

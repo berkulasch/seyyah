@@ -6,7 +6,7 @@
     { key: 'doku', name: 'Şehir dokusu', short: 'Doku', best: 'En iyi doku', color: 'var(--chart-1)' },
     { key: 'gastro', name: 'Gastronomi', short: 'Gastro', best: 'En iyi gastronomi', color: 'var(--chart-2)' },
     { key: 'guven', name: 'Güvenli hissetme', short: 'Güven', best: 'En güvenli', color: 'var(--chart-3)' },
-    { key: 'fiyat', name: 'Fiyat / performans', short: 'F/P', best: 'En iyi fiyat/performans', color: 'var(--chart-4)' },
+    { key: 'fiyat', name: 'Fiyat / performans', short: 'F/P', best: 'En iyi fiyat/performans', color: 'var(--cat-4)' },
     { key: 'ulasim', name: 'Ulaşım', short: 'Ulaşım', best: 'En iyi ulaşım', color: 'var(--chart-5)' },
   ];
   const MONTHS = ['OCA', 'ŞUB', 'MAR', 'NİS', 'MAY', 'HAZ', 'TEM', 'AĞU', 'EYL', 'EKİ', 'KAS', 'ARA'];
@@ -87,7 +87,7 @@
   const retrigger = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
   const byTr = (a, b) => a.localeCompare(b, 'tr');
   const initials = (h) => h.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || '?';
-  const hueOf = (h) => { let x = 0; for (const ch of h) x = (x * 31 + ch.charCodeAt(0)) >>> 0; return `var(--chart-${(x % 5) + 1})`; };
+  const hueOf = (h) => { let x = 0; for (const ch of h) x = (x * 31 + ch.charCodeAt(0)) >>> 0; const n = (x % 5) + 1; return n === 4 ? 'var(--cat-4)' : `var(--chart-${n})`; };
   const stamp = (h, cls = '') => `<span class="stamp ${cls}" style="--c:${hueOf(h)}" aria-hidden="true">${esc(initials(h))}</span>`;
 
   function tween(el, to, dur = 520) {
