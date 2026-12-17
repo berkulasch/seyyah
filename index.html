@@ -7,7 +7,7 @@
   <meta name="description" content="Gezdiğin şehirleri 5 kategoride 10 üzerinden puanla, başkalarının seyahatnamesine bak.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400..800;1,400..800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:wght@400..800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="styles.css">
   <script>
@@ -24,7 +24,7 @@
     </a>
     <nav class="tabs" aria-label="Bölümler">
       <a href="#/" data-view="atlas">Atlas</a>
-      <a href="#/insanlar" data-view="people">İnsanlar</a>
+      <a href="#/sosyal" data-view="people">Sosyal</a>
     </nav>
     <div class="topbar-actions">
       <button class="icon-btn" id="themeToggle" type="button" aria-label="Temayı değiştir">
@@ -56,13 +56,12 @@
           <div class="globe-canvas"></div>
           <div class="pins"></div>
           <p class="globe-status" id="globeStatus">Küre yükleniyor</p>
-          <div class="globe-legend" aria-hidden="true">
-            <span class="lg-title">Ortalama puan</span>
-            <div class="lg-scale">
-              <span><i data-tier="low"></i>0–5</span>
-              <span><i data-tier="mid"></i>5–7</span>
-              <span><i data-tier="good"></i>7–8.5</span>
-              <span><i data-tier="top"></i>8.5–10</span>
+          <div class="globe-legend" id="legend" role="group" aria-label="Harita renkleri">
+            <div class="lg-beam">
+              <button type="button" data-kind="low" aria-label="Vasat, 5 altı"><i></i></button>
+              <button type="button" data-kind="mid" aria-label="Fena değil, 5 ile 7 arası"><i></i></button>
+              <button type="button" data-kind="good" aria-label="Güzel, 7 ile 8.5 arası"><i></i></button>
+              <button type="button" data-kind="top" aria-label="Unutulmaz, 8.5 üstü"><i></i></button>
             </div>
           </div>
           <div class="globe-ui">
@@ -92,10 +91,10 @@
       </section>
     </div>
 
-    <!-- People -->
+    <!-- Sosyal -->
     <div class="view" id="view-people" data-view="people" hidden>
       <div class="page-head">
-        <h1>İnsanlar</h1>
+        <h1>Sosyal</h1>
       </div>
       <div class="people-layout">
         <ol class="people" id="people"></ol>
@@ -126,10 +125,6 @@
 
       <div class="sheet-body">
         <div class="raters" id="raters"></div>
-        <label class="field field-date">
-          <span class="label">Ne zaman</span>
-          <input name="date" type="month">
-        </label>
       </div>
 
       <footer class="sheet-foot">

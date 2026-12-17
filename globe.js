@@ -15,7 +15,9 @@ const IDLE = 0.16 * DRIFT * SPEED;        // rad/s
 const HOME = { lon: 30, lat: 24, z: 1 };
 const MIN_Z = 0.85, MAX_Z = 60;
 const SPIN_Z = 1.6;                       // closer than this the globe stays still
-const CITY_Z = 2.5;                       // every city appears from here
+const CITY_Z = 2.5;                       // every city can be picked from here
+const DRAW_MS = 1200, DRAW_WAIT = 120;    // a chosen border draws itself, landing with the camera (1300)
+const WAVE_MS = 1900;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mod = (a, n) => ((a % n) + n) % n;
 const wrapLon = (l) => mod(l + 180, 360) - 180;
@@ -46,7 +48,10 @@ function outline(ring) {
   const l = Math.hypot(cx, cy, cz) || 1; cx /= l; cy /= l; cz /= l;
   let min = 1;
   for (let i = 0; i < p.length; i += 3) min = Math.min(min, p[i] * cx + p[i + 1] * cy + p[i + 2] * cz);
-  return { p, c: [cx, cy, cz], rad: Math.acos(clamp(min, -1, 1)) };
+  // distance walked along the ring at each point, so a border can be drawn bit by bit
+  const s = new Float32Array(ring.length);
+  for (let i = 1, q = 3; i < s.length; i++, q += 3) s[i] = s[i - 1] + Math.hypot(p[q] - p[q - 3], p[q + 1] - p[q - 2], p[q + 2] - p[q - 1]);
+  return { p, s, len: s[s.length - 1], c: [cx, cy, cz], rad: Math.acos(clamp(min, -1, 1)) };
 }
 function makeCountry(f, idx) {
   const g = f.geometry;
@@ -89,6 +94,8 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   for (const k of countries) k.name ||= k.cities[0]?.country || k.en;
   const indexOf = new Map(cities.map((c, i) => [c.id, i]));
   const cityVec = cities.map((c) => vec(c.lon, c.lat));
+  const metro = cities.map((c) => !!c.top);          // the three largest of each country: own colour and size
+  const scatter = cities.map((c, i) => (i * 0.618034) % 1);   // evenly spread, so no two neighbours move together
 
   const canvas = document.createElement('canvas');
   canvas.tabIndex = 0;
@@ -103,7 +110,7 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   let pal;
   function readPalette() {
     pal = {
-      ink: token('--primary'), visited: token('--globe-visited'), paper: token('--globe-bg'),
+      ink: token('--primary'), visited: token('--globe-visited'), paper: token('--globe-bg'), metro: token('--metro'), edge: token('--edge'), spark: token('--edge-light'),
       low: token('--pin-low'), mid: token('--pin-mid'), good: token('--pin-good'), top: token('--pin-top'),
     };
     dirty = true;
@@ -207,17 +214,52 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     dirty = true;
   }
 
+  /* ── motion state ── */
+  let clock = 0, drawT0 = -1e9, wave = null, lap = 0;
+  let dimmed = null, dim = 0;              // the chosen country and how far the rest has stepped back
+  let only = null, lastOnly = null, sift = 0, born = null;   // legend filter, and when the cities first lit up
+  const hoverGlow = new Map();             // country → 0..1, so hover borders fade in and out
+  const drawn = () => (reduced ? 1 : clamp((clock - drawT0 - DRAW_WAIT) / DRAW_MS, 0, 1));
+  function startWave(at, strength = 1) { if (!reduced) { wave = { at, strength, t0: performance.now() }; dirty = true; } }
+  function animate(dt) {
+    const toward = (v, goal, ms) => (reduced ? goal : v < goal ? Math.min(goal, v + (dt * 1000) / ms) : Math.max(goal, v - (dt * 1000) / ms));
+    if (focused) dimmed = focused;
+    const d = toward(dim, focused ? 1 : 0, focused ? 500 : 300);
+    if (d !== dim) { dim = d; dirty = true; }
+    const f = toward(sift, only ? 1 : 0, 220);
+    if (f !== sift) { sift = f; dirty = true; }
+    if (!reduced) dirty = true;            // big cities keep glimmering
+    born ??= clock;
+    if (hoveredCountry && !hoverGlow.has(hoveredCountry)) hoverGlow.set(hoveredCountry, 0);
+    for (const [k, v] of hoverGlow) {
+      const g = toward(v, k === hoveredCountry ? 1 : 0, k === hoveredCountry ? 110 : 260);
+      if (g !== v) dirty = true;
+      if (g || k === hoveredCountry) hoverGlow.set(k, g); else hoverGlow.delete(k);
+    }
+    if (wave) { dirty = true; if (clock - wave.t0 > WAVE_MS) wave = null; }
+    if (focused && !reduced) {
+      if (drawn() >= 1) lap += (dt * 95) / view.R;   // the light on the border keeps walking
+    }
+  }
+
   /* ── drawing ── */
   const LEVELS = 8;
   const bucket = () => Array.from({ length: LEVELS * 2 }, () => []);
   const sea = bucket(), soil = bucket();   // second half of each: visited countries
   const boosted = bucket();                // the hovered country
+  const crest = bucket();                  // dots the wave is passing through
   function drawGrid(g, alpha) {
-    for (const b of [sea, soil, boosted]) for (const a of b) a.length = 0;
+    for (const b of [sea, soil, boosted, crest]) for (const a of b) a.length = 0;
     const { R, cl, sl, cp, sp } = view;
     const u = Math.min(W, H), pitch = g.step * DEG * R;
     const lit = ptr.on && !dragging, lr = u * 0.2;
     const { pos, land } = g;
+    let wx, wy, front, band, power = 0;
+    if (wave) {
+      const t = clamp((clock - wave.t0) / WAVE_MS, 0, 1), o = project(wave.at);
+      wx = o.x; wy = o.y; band = u * 0.15;
+      front = Math.sin((t * Math.PI) / 2) * Math.hypot(W, H) * 0.62; power = wave.strength * (1 - t) ** 0.7;
+    }
     for (let i = 0, q = 0; i < land.length; i++, q += 3) {
       const X = pos[q], Y = pos[q + 1], Z = pos[q + 2];
       const t = X * sl + Z * cl, z = Y * sp + t * cp;
@@ -229,7 +271,12 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
       if (lit) { const d = Math.hypot(px - ptr.x, py - ptr.y); if (d < lr) glow = 1 - d / lr; }
       const c = land[i];
       let depth = Math.min(0.999, z + glow * 0.55);
-      if (focused && c !== focused.idx) depth *= 0.3;
+      if (dim && c !== dimmed.idx) depth *= 1 - 0.7 * dim;
+      if (power) {
+        const off = Math.abs(Math.hypot(px - wx, py - wy) - front);
+        const lift = off < band ? (1 - off / band) ** 1.4 * power * (0.5 + 0.5 * z) * (c < 0 ? 0.55 : 1) : 0;
+        if (lift > 0.06) crest[Math.min(LEVELS - 1, (lift * LEVELS) | 0) + (c >= 0 && visited[c] ? LEVELS : 0)].push(px, py);
+      }
       const lv = (depth * LEVELS) | 0;
       if (c < 0) { sea[lv].push(px, py); continue; }
       const hot = hoveredCountry?.idx === c;
@@ -237,7 +284,7 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
       (hot ? boosted : soil)[at].push(px, py);
     }
 
-    // the land is a backdrop: as the cities appear it shrinks and fades, so they are what you read
+    // the land is a backdrop: as you close in on the cities it shrinks and fades, so they are what you read
     const near = cityAlpha(), to = (far, close) => far + (close - far) * near;
     const dot = pitch * 0.16;
     const dots = (list, strength, grow) => list.forEach((a, k) => {
@@ -250,55 +297,125 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
       ctx.fill();
     });
     dots(sea, to(0.3, 0.12), to(0.9, 0.6));
-    dots(soil, to(0.72, 0.26), to(1.55, 0.8));
+    dots(soil, to(0.42, 0.26), to(1.2, 0.8));
     dots(boosted, to(1, 0.42), to(1.75, 0.8));
+    if (power) dots(crest, 1, to(2.3, 1.5));
     ctx.globalAlpha = 1;
   }
 
-  function strokeCountry(k, width, alpha) {
-    const { R, cl, sl, cp, sp, ang } = view;
+  // the stretch of one ring between two walked distances
+  function trace({ p, s, len }, from = 0, till = len) {
+    const { R, cl, sl, cp, sp } = view;
+    let pen = false;
+    const at = (x, y, z) => {
+      const t = x * sl + z * cl;
+      if (y * sp + t * cp <= 0.01) { pen = false; return; }
+      const px = W / 2 + (x * cl - z * sl) * R, py = H / 2 - (y * cp - t * sp) * R;
+      if (pen) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+      pen = true;
+    };
+    const between = (i, d) => {
+      const f = (d - s[i - 1]) / (s[i] - s[i - 1] || 1), q = i * 3, m = (n) => p[q - 3 + n] + (p[q + n] - p[q - 3 + n]) * f;
+      at(m(0), m(1), m(2));
+    };
+    let lo = 1, hi = s.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (s[mid] > from) hi = mid; else lo = mid + 1; }
+    if (lo >= s.length) return;
+    between(lo, from);
+    while (lo < s.length - 1 && s[lo] < till) { at(p[lo * 3], p[lo * 3 + 1], p[lo * 3 + 2]); lo++; }
+    between(lo, Math.min(till, len));
+  }
+  function ink(width, alpha, color = pal.ink) {
+    ctx.lineWidth = width; ctx.lineJoin = ctx.lineCap = 'round'; ctx.strokeStyle = color; ctx.globalAlpha = alpha;
+    ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  // `part` < 1: every ring is drawn from its start in both directions until the ends meet
+  function pathCountry(k, part = 1) {
     ctx.beginPath();
-    for (const { p, c, rad } of k.lines) {
-      const facing = c[1] * sp + (c[0] * sl + c[2] * cl) * cp;
-      if (Math.acos(clamp(facing, -1, 1)) > ang + rad) continue;
-      let pen = false;
-      for (let i = 0; i < p.length; i += 3) {
-        const t = p[i] * sl + p[i + 2] * cl;
-        if (p[i + 1] * sp + t * cp <= 0.01) { pen = false; continue; }
-        const x = W / 2 + (p[i] * cl - p[i + 2] * sl) * R, y = H / 2 - (p[i + 1] * cp - t * sp) * R;
-        if (pen) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-        pen = true;
+    for (const l of k.lines) {
+      const facing = l.c[1] * view.sp + (l.c[0] * view.sl + l.c[2] * view.cl) * view.cp;
+      if (Math.acos(clamp(facing, -1, 1)) > view.ang + l.rad) continue;
+      if (part >= 1) trace(l);
+      else { const half = (l.len * part) / 2; trace(l, 0, half); trace(l, l.len - half, l.len); }
+    }
+  }
+  function strokeCountry(k, width, alpha, color) { pathCountry(k); ink(width, alpha, color); }
+  const longest = (k) => k.lines.reduce((a, b) => (b.len > a.len ? b : a));
+  // a light with a tapering tail; `dir` is the way it walks
+  function comet(l, head, dir, tail, alpha) {
+    const parts = 7, piece = Math.min(tail / view.R, l.len * 0.3) / parts;
+    for (let i = parts - 1; i >= 0; i--) {
+      const a = head - dir * piece * (i + 1), b = head - dir * piece * i;
+      const from = mod(Math.min(a, b), l.len), till = from + piece, k = (1 - i / parts) ** 2;
+      for (const w of [7, 2.6]) {
+        ctx.beginPath(); trace(l, from, till);
+        if (till > l.len) trace(l, 0, till - l.len);
+        ink(w, alpha * k * (w > 5 ? 0.3 : 1), w > 5 ? pal.edge : pal.spark);
       }
     }
-    ctx.lineWidth = width; ctx.lineJoin = 'round'; ctx.strokeStyle = pal.ink; ctx.globalAlpha = alpha;
-    ctx.stroke(); ctx.globalAlpha = 1;
+  }
+  function drawChosen(k) {
+    const raw = drawn(), part = easeInOut(raw);
+    if (!raw) return;
+    // the glow swells as the two ends meet, then settles
+    const after = reduced ? 1e9 : clock - drawT0 - DRAW_WAIT - DRAW_MS;
+    const swell = after < 0 ? raw ** 4 : Math.exp(-after / 420);
+    pathCountry(k, part);
+    ink(12, 0.09 + 0.14 * swell, pal.edge); ink(5.5, 0.18 + 0.2 * swell, pal.edge); ink(1.6, 1, pal.edge);
+    if (reduced || !k.lines.length) return;
+    const l = longest(k);
+    if (raw < 1) {
+      const run = Math.min(70, l.len * part * view.R * 0.5);
+      comet(l, (l.len * part) / 2, 1, run, 1); comet(l, l.len - (l.len * part) / 2, -1, run, 1);
+    } else comet(l, mod(l.len / 2 + lap, l.len), 1, 110, clamp(after / 600, 0, 0.9));
   }
 
   const cityAlpha = () => clamp((Math.log2(cam.z) - Math.log2(CITY_Z) + 0.5) * 2, 0, 1);
   function disc(x, y, r, fill, alpha = 1) { ctx.globalAlpha = alpha; ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
   function drawCities() {
-    const near = cityAlpha(), grow = 1 + Math.min(0.45, Math.log2(Math.max(1, cam.z)) * 0.09);
-    const rated = [];
+    // specks from afar; every zoom step adds the same small amount, up to a fixed ceiling
+    const t = clamp(Math.log2(cam.z) / Math.log2(MAX_Z), 0, 1), size = (far, close) => far + (close - far) * t;
+    const speck = size(0.55, 2.3), big = size(1.2, 6.5), pin = size(2.4, 8.5);
+    const rated = [], metros = [];
+    const lit = (i) => {
+      const keep = only === null && !sift ? 1 : tiers[i] === lastOnly ? 1 : 1 - 0.88 * sift;
+      const up = reduced ? 1 : clamp((clock - born - scatter[i] * 1100) / 450, 0, 1);   // they light up one by one on arrival
+      return { keep, up: 1 - (1 - up) ** 3 };
+    };
     cities.forEach((c, i) => {
       if (tiers[i]) { rated.push(i); return; }
-      if (!near && i !== hoverCity) return;
+      if (metro[i]) { metros.push(i); return; }
       const p = project(cityVec[i]);
       if (p.z < 0.05 || p.x < -10 || p.y < -10 || p.x > W + 10 || p.y > H + 10) return;
-      const own = focused && countryOf[i] === focused;
-      const r = (i === hoverCity ? 6 : own && c.top === 1 ? 6 : own && c.top ? 5 : own ? 3.4 : 2.6) * grow;
-      const a = i === hoverCity ? 1 : near * (focused && !own ? 0.3 : 1);
-      disc(p.x, p.y, r + 1.6, pal.paper, a);
-      disc(p.x, p.y, r, pal.ink, a);
+      const own = dim > 0 && countryOf[i] === dimmed;
+      const r = speck + (i === hoverCity ? 2 : 0);
+      // small towns stay a quiet texture; the chosen country's come forward a little
+      const a = i === hoverCity ? 1 : (own ? 0.55 + 0.2 * dim : 0.55 - 0.35 * dim) * (0.35 + 0.65 * p.z);
+      const { keep, up } = lit(i);
+      disc(p.x, p.y, (r + size(0.4, 1.2)) * up, pal.paper, a * keep);
+      disc(p.x, p.y, r * up, pal.ink, a * keep);
     });
+    for (const i of metros) {
+      const p = project(cityVec[i]);
+      if (p.z < 0.05 || p.x < -30 || p.y < -30 || p.x > W + 30 || p.y > H + 30) continue;
+      const own = dim > 0 && countryOf[i] === dimmed, { keep, up } = lit(i);
+      const r = (big * (1 + (own && cities[i].top ? 0.2 * dim : 0)) + (i === hoverCity ? 1.5 : 0)) * up;
+      const a = (i === hoverCity ? 1 : (own ? 1 : 1 - 0.7 * dim) * (0.35 + 0.65 * p.z)) * keep;
+      const glint = reduced ? 0 : Math.max(0, Math.sin(clock * 0.0011 + scatter[i] * 2 * Math.PI)) ** 3;
+      disc(p.x, p.y, r * (1.7 + 0.9 * glint), pal.metro, a * (0.12 + 0.2 * glint) * (0.35 + 0.65 * cityAlpha()));   // calmer from afar
+      disc(p.x, p.y, r + size(0.4, 1.4), pal.paper, a);
+      disc(p.x, p.y, r, pal.metro, a);
+    }
     // rated cities are the component's pins: a ring with a dot
     for (const i of rated) {
       const p = project(cityVec[i]);
       if (p.z < 0.02) continue;
-      const r = (i === hoverCity ? 9.5 : 7.5) * grow * (0.6 + 0.4 * p.z), col = pal[tiers[i]] || pal.ink;
-      disc(p.x, p.y, r + 2, pal.paper);
-      disc(p.x, p.y, r * 0.48, col);
+      const r = (pin + (i === hoverCity ? 1.5 : 0)) * (0.6 + 0.4 * p.z), col = pal[tiers[i]] || pal.ink, { keep } = lit(i);
+      disc(p.x, p.y, r + size(0.8, 2), pal.paper, keep);
+      disc(p.x, p.y, r * 0.48, col, keep);
+      ctx.globalAlpha = keep;
       ctx.beginPath(); ctx.arc(p.x, p.y, r, 0, 7);
-      ctx.lineWidth = 2; ctx.strokeStyle = col; ctx.stroke();
+      ctx.lineWidth = size(0.9, 2); ctx.strokeStyle = col; ctx.stroke();
     }
     ctx.globalAlpha = 1;
   }
@@ -309,9 +426,10 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     if (oldGrid) drawGrid(oldGrid, 1 - fade);
     drawGrid(grid, oldGrid ? fade : 1);
     const near = cityAlpha();
-    if (near) for (const k of countries) if (k !== focused && k !== hoveredCountry) strokeCountry(k, 0.8, near * 0.28);
-    if (hoveredCountry && hoveredCountry !== focused) strokeCountry(hoveredCountry, 1.2, 0.6);
-    if (focused) strokeCountry(focused, 1.8, 0.95);
+    if (near) for (const k of countries) strokeCountry(k, 0.8, near * 0.28);
+    for (const [k, g] of hoverGlow) if (k !== focused) strokeCountry(k, 1.2, 0.5 * g);
+    if (focused) drawChosen(focused);
+    else if (dim) strokeCountry(dimmed, 1.6, dim, pal.edge);
     drawCities();
   }
 
@@ -327,8 +445,9 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   crumb.querySelector('.crumb-world').addEventListener('click', () => goWorld());
 
   function setFocused(k) {
-    if (focused === k) return;
+    if (focused === k) { if (k) drawT0 = performance.now() - DRAW_WAIT - DRAW_MS; return; }   // already drawn: just glow again
     focused = k; dirty = true;
+    if (k) { drawT0 = performance.now(); lap = 0; if (dimmed !== k) dim = 0; dimmed = k; }
     setHoverCountry(null);   // its tooltip still says "click to zoom"
     wrap.classList.toggle('has-focus', !!k);
     crumb.querySelector('.crumb-here').textContent = k ? k.name : '';
@@ -390,10 +509,11 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   }
   function clickAt(x, y, touch) {
     const i = cityAt(x, y, touch ? 8 : 0);
-    if (i >= 0) { pulse(i); setTimeout(() => onPick(cities[i]), reduced ? 0 : 160); return; }
+    if (i >= 0) { chooseCity(i); return; }
     const k = countryAt(x, y);
     if (k && k === focused) zoomBy(1.8, x, y);   // already framed: keep going closer
-    else if (k) focusCountry(k);
+    else if (k) focusCountry(k, unproject(x, y));
+    else { const g = unproject(x, y); if (g) startWave(vec(g.lon, g.lat), 0.6); }   // a ripple on the water
   }
 
   /* ── positioned overlays (card, halo, pulses) ── */
@@ -434,17 +554,32 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     const end = { lon: from.lon + wrapLon((to.lon ?? from.lon) - from.lon), lat: clamp(to.lat ?? from.lat, -85, 85), z: clamp(to.z ?? from.z, MIN_Z, MAX_Z) };
     tween = { from, end, t0: performance.now(), ms: reduced ? 1 : ms, done };
   }
-  function focusCountry(k) {
-    setFocused(k);
+  function frame(k) {
     const [x0, y0, x1, y1] = k.main, lat = (y0 + y1) / 2, R0 = Math.min(W, H) * 0.42;
     const w = Math.max((x1 - x0) * Math.cos(lat * DEG), 0.4) * DEG, h = Math.max(y1 - y0, 0.4) * DEG;
-    const z = clamp(Math.min((W * 0.72) / w, (H * 0.72) / h) / R0, CITY_Z, 30);
-    ease({ lon: (x0 + x1) / 2, lat, z: Math.max(cam.z, z) }, 1300);
+    return { lon: (x0 + x1) / 2, lat, z: clamp(Math.min((W * 0.72) / w, (H * 0.72) / h) / R0, CITY_Z, 30) };
+  }
+  function focusCountry(k, from) {
+    setFocused(k);
+    const { lon, lat, z } = frame(k);
+    startWave(from ? vec(from.lon, from.lat) : vec(lon, lat));
+    ease({ lon, lat, z: Math.max(cam.z, z) }, 1300);
+  }
+  // a city gets the country's whole entrance, and ends up in the middle of the frame (the popup opens beside it)
+  let opening = 0;
+  function chooseCity(i) {
+    const c = cities[i], k = countryOf[i];
+    clearHover();
+    if (k) setFocused(k);
+    pulse(i); startWave(cityVec[i]);
+    ease({ lon: c.lon, lat: c.lat, z: Math.max(cam.z, k ? frame(k).z : CITY_Z) }, 900);
+    clearTimeout(opening);
+    opening = setTimeout(() => onPick(c), reduced ? 0 : 520);
   }
   function flyTo(c, done) {
     const i = indexOf.get(c.id);
     if (i != null && countryOf[i]) setFocused(countryOf[i]);
-    ease({ lon: c.lon, lat: c.lat, z: Math.max(cam.z, 12) }, 1400, () => { if (i != null) pulse(i); done?.(); });
+    ease({ lon: c.lon, lat: c.lat, z: Math.max(cam.z, 12) }, 1400, () => { if (i != null) { pulse(i); startWave(cityVec[i]); } done?.(); });
   }
   function goWorld() { setFocused(null); ease({ z: HOME.z }, 1000); }
   function reset() { setFocused(null); ease(HOME, 1100); }
@@ -453,6 +588,8 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     zoomTo = { z: clamp((zoomTo?.z ?? cam.z) * f, MIN_Z, MAX_Z), x, y };
   }
   const zoom = (f) => zoomBy(f < 1 ? 1.8 : 1 / 1.8);
+  // legend: keep one score tier bright, let the rest step back
+  function highlight(kind) { only = kind; if (kind) lastOnly = kind; dirty = true; }
   function stamp(id) { const i = indexOf.get(id); if (i != null) pulse(i, 'stamp'); }
 
   /* ── input ── */
@@ -470,7 +607,7 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     if (e.button) return;
     const p = local(e);
     touches.set(e.pointerId, p); canvas.setPointerCapture(e.pointerId);
-    tween = null; zoomTo = null; velLon = velLat = 0;
+    tween = null; zoomTo = null; velLon = velLat = 0; clearTimeout(opening);
     press = touches.size === 1 ? { ...p, moved: false, t: performance.now() } : null;
     pinch = 0;
   });
@@ -539,7 +676,7 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   /* ── frame loop ── */
   let last = performance.now(), onScreen = true, raf = 0;
   function step(now) {
-    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    const dt = clamp((now - last) / 1000, 0, 0.05); last = now; clock = now;
     if (tween) {
       const { from, end, t0, ms, done } = tween, t = clamp((now - t0) / ms, 0, 1), k = easeInOut(t);
       cam.lon = wrapLon(from.lon + (end.lon - from.lon) * k);
@@ -574,6 +711,7 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
       if (spin) cam.lat += (HOME.lat - cam.lat) * Math.min(1, (dt * SPEED) / 4);
     }
     if (oldGrid) { fade = Math.min(1, fade + dt / 0.28); dirty = true; }
+    animate(dt);
     if (!dirty || !W || !H) return;
     dirty = false;
     aim(); updateGrid(); draw(); place();
@@ -602,5 +740,5 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; run(); }).observe(wrap);
   if (!reduced) ease(HOME, 1800);
 
-  return { refresh, flyTo, zoom, reset, stamp };
+  return { refresh, flyTo, zoom, reset, stamp, highlight };
 }

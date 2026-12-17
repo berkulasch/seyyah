@@ -9,7 +9,6 @@
     { key: 'fiyat', name: 'Fiyat / performans', short: 'F/P', best: 'En iyi fiyat/performans', color: 'var(--cat-4)' },
     { key: 'ulasim', name: 'Ulaşım', short: 'Ulaşım', best: 'En iyi ulaşım', color: 'var(--chart-5)' },
   ];
-  const MONTHS = ['OCA', 'ŞUB', 'MAR', 'NİS', 'MAY', 'HAZ', 'TEM', 'AĞU', 'EYL', 'EKİ', 'KAS', 'ARA'];
   const STORE = 'sehir10:v1';
   const SESSION = 'sehir10:session';
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -82,7 +81,6 @@
   };
   const fmt = (n) => (n >= 9.995 ? '10' : n.toFixed(1));
   const tier = (n) => (!n ? 'none' : n < 5 ? 'low' : n < 7 ? 'mid' : n < 8.5 ? 'good' : 'top');
-  const fmtDate = (d) => { if (!d) return ''; const [y, m] = d.split('-'); return `${MONTHS[+m - 1]} ${y}`; };
   const buzz = () => { try { navigator.vibrate?.(6); } catch (e) {} };
   const retrigger = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
   const byTr = (a, b) => a.localeCompare(b, 'tr');
@@ -204,9 +202,16 @@
     if (z === 'in') globe.zoom(0.8); else if (z === 'out') globe.zoom(1.25); else globe.reset();
   });
 
+  // pointing at a colour in the legend leaves only those cities lit
+  const legend = $('#legend');
+  const showKind = (e) => globe?.highlight(e.target.closest?.('[data-kind]')?.dataset.kind || null);
+  legend.addEventListener('pointerover', showKind);
+  legend.addEventListener('focusin', showKind);
+  for (const t of ['pointerleave', 'focusout']) legend.addEventListener(t, () => globe?.highlight(null));
+
   function pick(place) {
     buzz();
-    openSheet(recordFor(place.id)?.id, place);
+    openSheet(recordFor(place.id)?.id, place, !!globe);
   }
 
   function goTo(place, open) {
@@ -311,7 +316,7 @@
   function cardHTML(c) {
     const o = avg(c.scores);
     return `
-      <div class="card-top"><span class="rank"></span><span>${esc(fmtDate(c.date))}</span></div>
+      <div class="card-top"><span class="rank"></span></div>
       <div class="card-head">
         <div><h3 class="city"><button type="button" class="city-btn" data-action="edit">${esc(c.city)}</button></h3>${c.country ? `<p class="country">${esc(c.country)}</p>` : ''}</div>
         <div class="overall" data-tier="${tier(o)}" aria-label="Genel puan ${fmt(o)}"><span class="ov" data-v="0">–</span></div>
@@ -368,7 +373,7 @@
           if (el) el.replaceWith(n);
           el = n; cardEls.set(c.id, el);
         }
-        el.querySelector('.rank').textContent = String(i + 1).padStart(2, '0');
+        el.querySelector('.rank').textContent = i + 1;
         if (sortKey === 'overall') el.removeAttribute('data-focus'); else el.dataset.focus = sortKey;
         el.querySelectorAll('.bar').forEach((b) => b.classList.toggle('is-focus', b.dataset.key === sortKey));
         if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null);
@@ -424,10 +429,10 @@
   toastBtn.addEventListener('click', () => { clearTimeout(toastTimer); hideToast(); toastFn?.(); toastFn = null; });
 
   /* ───────── Raters ───────── */
-  raters.innerHTML = CATS.map((cat) => `
-    <div class="rater" data-key="${cat.key}" style="--c:${cat.color}">
+  raters.innerHTML = CATS.map((cat, i) => `
+    <div class="rater" data-key="${cat.key}" style="--c:${cat.color};--i:${i}">
       <div class="rater-head">
-        <span class="rater-name">${cat.name}</span>
+        <span class="rater-name">${cat.short}</span>
         <span class="rater-val"><b>–</b></span>
       </div>
       <div class="cells" role="slider" tabindex="0" aria-label="${cat.name}" aria-valuemin="1" aria-valuemax="10" aria-valuenow="0" aria-valuetext="Puanlanmadı">
@@ -534,14 +539,31 @@
   }
 
   /* ───────── Sheet ───────── */
-  function openSheet(id, place) {
+  let sheetBeside = false;
+  // a small popup: next to the city in the middle of the globe, otherwise in the middle of the screen
+  function placeSheet() {
+    const g = globeWrap.getBoundingClientRect(), w = sheet.offsetWidth, h = sheet.offsetHeight, gap = 30, edge = 12;
+    const x = g.left + g.width / 2, y = g.top + g.height / 2;
+    const fit = (v, size, room) => Math.max(edge, Math.min(v, room - size - edge));
+    let left = (innerWidth - w) / 2, top = (innerHeight - h) / 2, ox = w / 2, oy = h / 2;
+    if (sheetBeside && g.width && y > 0 && y < innerHeight) {
+      if (x + gap + w + edge <= innerWidth) { left = x + gap; top = y - h / 2; }
+      else { left = x - w / 2; top = y + gap; }
+      left = fit(left, w, innerWidth); top = fit(top, h, innerHeight);
+      ox = x - left; oy = y - top;
+    }
+    sheet.style.left = `${Math.round(left)}px`; sheet.style.top = `${Math.round(top)}px`;
+    sheet.style.transformOrigin = `${Math.round(ox)}px ${Math.round(oy)}px`;   // it grows out of the city
+  }
+  addEventListener('resize', () => { if (sheet.open) placeSheet(); });
+
+  function openSheet(id, place, beside) {
     editingId = id || null;
     const c = id ? cities.find((x) => x.id === id) : null;
     if (!c && !place) return;
     draft = c
       ? { ...c, scores: { ...c.scores } }
       : { id: place.id, cid: place.id, city: place.name, country: place.country, date: '', scores: {} };
-    form.date.value = draft.date || '';
     sheetMode.textContent = draft.country || '';
     sheetTitle.textContent = draft.city;
     saveBtn.textContent = c ? 'Güncelle' : 'Kaydet';
@@ -549,8 +571,9 @@
     CATS.forEach((cat) => paintRater(cat.key, draft.scores[cat.key] || 0, 0, false));
     updateLive(false);
     sheet.classList.remove('closing');
+    sheetBeside = !!beside;
     sheet.showModal();
-    sheet.querySelector('.sheet-body').scrollTop = 0;
+    placeSheet();
     setTimeout(() => raterMap[CATS[0].key].cellsEl.focus({ preventScroll: true }), reduced ? 0 : 120);
   }
 
@@ -576,7 +599,7 @@
       first.cellsEl.focus({ preventScroll: true });
       return;
     }
-    const rec = { ...draft, date: form.date.value };
+    const rec = { ...draft };
     const wasEdit = !!editingId;
     const fresh = new Set(), replace = new Set();
     if (wasEdit) {
@@ -674,7 +697,7 @@
 
   function route() {
     const h = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
-    const next = h === 'insanlar' ? 'people' : h.startsWith('@') ? 'profile' : 'atlas';
+    const next = h === 'sosyal' || h === 'insanlar' ? 'people' : h.startsWith('@') ? 'profile' : 'atlas';
     const changed = next !== view;
     view = next;
     for (const [k, el] of Object.entries(views)) el.hidden = k !== next;
@@ -710,7 +733,7 @@
 
     people = people.map((p) => ({ ...p, s: summary(p.ratings) }))
       .sort((a, b) => b.s.n - a.s.n || b.s.mean - a.s.mean || byTr(a.handle, b.handle));
-    $('#view-people h1').innerHTML = `İnsanlar <span class="count">${people.length}</span>`;
+    $('#view-people h1').innerHTML = `Sosyal <span class="count">${people.length}</span>`;
 
     list.innerHTML = people.length ? `
       <li class="people-cols" aria-hidden="true"><span></span><span></span><span>Şehir</span><span>Ülke</span><span>Ort.</span><span class="hide-sm">En yüksek</span></li>
