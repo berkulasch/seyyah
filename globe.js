@@ -237,21 +237,21 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
       (hot ? boosted : soil)[at].push(px, py);
     }
 
-    // with every city on the map the land steps back, so the dots stay readable
-    const quiet = alpha * (cam.z >= CITY_Z ? 0.62 : 1);
-    const dot = Math.max(0.7, pitch * 0.16);
-    const dots = (list, base, gain, grow, strength = quiet) => list.forEach((a, k) => {
+    // the land is a backdrop: as the cities appear it shrinks and fades, so they are what you read
+    const near = cityAlpha(), to = (far, close) => far + (close - far) * near;
+    const dot = pitch * 0.16;
+    const dots = (list, strength, grow) => list.forEach((a, k) => {
       if (!a.length) return;
-      const z = ((k % LEVELS) + 0.5) / LEVELS, s = dot * grow * (0.55 + 0.75 * z);
+      const z = ((k % LEVELS) + 0.5) / LEVELS, r = Math.max(0.4, (dot * grow * (0.55 + 0.75 * z)) / 2);
       ctx.fillStyle = k >= LEVELS ? pal.visited : pal.ink;
-      ctx.globalAlpha = strength * (base + gain * z);
+      ctx.globalAlpha = alpha * strength * (0.25 + 0.75 * z);
       ctx.beginPath();
-      for (let i = 0; i < a.length; i += 2) ctx.rect(a[i] - s / 2, a[i + 1] - s / 2, s, s);
+      for (let i = 0; i < a.length; i += 2) { ctx.moveTo(a[i] + r, a[i + 1]); ctx.arc(a[i], a[i + 1], r, 0, 7); }
       ctx.fill();
     });
-    dots(sea, 0.1, 0.22, 1);
-    dots(soil, 0.34, 0.56, 2);
-    dots(boosted, 0.4, 0.6, 2.7, alpha);
+    dots(sea, to(0.3, 0.12), to(0.9, 0.6));
+    dots(soil, to(0.72, 0.26), to(1.55, 0.8));
+    dots(boosted, to(1, 0.42), to(1.75, 0.8));
     ctx.globalAlpha = 1;
   }
 
