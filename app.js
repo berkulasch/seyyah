@@ -710,10 +710,10 @@
 
     people = people.map((p) => ({ ...p, s: summary(p.ratings) }))
       .sort((a, b) => b.s.n - a.s.n || b.s.mean - a.s.mean || byTr(a.handle, b.handle));
-    $('#view-people h1').innerHTML = `İnsanlar <span class="count mono">${people.length}</span>`;
+    $('#view-people h1').innerHTML = `İnsanlar <span class="count">${people.length}</span>`;
 
     list.innerHTML = people.length ? `
-      <li class="people-cols mono" aria-hidden="true"><span></span><span></span><span>Şehir</span><span>Ülke</span><span>Ort.</span><span class="hide-sm">En yüksek</span></li>
+      <li class="people-cols" aria-hidden="true"><span></span><span></span><span>Şehir</span><span>Ülke</span><span>Ort.</span><span class="hide-sm">En yüksek</span></li>
       ${people.map((p) => `
       <li><a class="person" href="#/@${esc(p.handle)}">
         ${stamp(p.handle)}

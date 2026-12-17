@@ -1,10 +1,11 @@
 /* ─────────────────────────────────────────────────────────────
    THEME — paletini & tipografini buraya yapıştır.
    Uygulamanın geri kalanı yalnızca bu token'ları okur.
-   (Tailwind kullanılmadığı için @theme inline bloğu gerekmiyor.)
+   .dark yalnızca açık temadan farklı olanları yazar.
    ───────────────────────────────────────────────────────────── */
 
 :root {
+  --font: "EB Garamond", serif;
   --card: #d9eef3;
   --ring: oklch(0 0 0);
   --input: oklch(0.94 0 0);
@@ -15,40 +16,22 @@
   --chart-1: oklch(0.81 0.17 75.35);
   --chart-2: oklch(0.55 0.22 264.53);
   --chart-3: oklch(0.72 0 0);
-  --chart-4: oklch(0.92 0 0);
   --chart-5: oklch(0.56 0 0);
-  --popover: oklch(0.99 0 0);
   --primary: #323a4d;
-  --sidebar: oklch(0.99 0 0);
-  --spacing: 0.25rem;
-  --font-mono: Geist Mono, monospace;
-  --font-sans: Geist, sans-serif;
   --secondary: #f9fafb;
   --background: #b9d3ec;
-  --font-serif: Georgia, serif;
   --foreground: oklch(0 0 0);
   --destructive: oklch(0.63 0.19 23.03);
   --shadow-blur: 2px;
   --shadow-color: hsl(0 0% 0%);
-  --sidebar-ring: oklch(0 0 0);
   --shadow-spread: 0px;
-  --letter-spacing: 0em;
   --shadow-opacity: 0.18;
-  --sidebar-accent: oklch(0.94 0 0);
-  --sidebar-border: oklch(0.94 0 0);
   --card-foreground: oklch(0 0 0);
   --shadow-offset-x: 0px;
   --shadow-offset-y: 1px;
-  --sidebar-primary: oklch(0 0 0);
   --muted-foreground: oklch(0.44 0 0);
   --accent-foreground: #141c2e;
-  --popover-foreground: oklch(0 0 0);
   --primary-foreground: oklch(1.00 0 0);
-  --sidebar-foreground: oklch(0 0 0);
-  --secondary-foreground: #323a4d;
-  --destructive-foreground: oklch(1.00 0 0);
-  --sidebar-accent-foreground: oklch(0 0 0);
-  --sidebar-primary-foreground: oklch(1.00 0 0);
 }
 
 .dark {
@@ -59,41 +42,20 @@
   --accent: #364255;
   --border: oklch(0.26 0 0);
   --radius: 0.375rem;
-  --chart-1: oklch(0.81 0.17 75.35);
   --chart-2: oklch(0.58 0.21 260.84);
   --chart-3: oklch(0.56 0 0);
-  --chart-4: oklch(0.44 0 0);
   --chart-5: oklch(0.92 0 0);
-  --popover: oklch(0.18 0 0);
   --primary: #e4ecf9;
-  --sidebar: oklch(0.18 0 0);
-  --spacing: 0.25rem;
-  --font-mono: Geist Mono, monospace;
-  --font-sans: Geist, sans-serif;
   --secondary: #55bec7;
   --background: #05070d;
-  --font-serif: Georgia, serif;
   --foreground: oklch(1.00 0 0);
   --destructive: oklch(0.69 0.20 23.91);
   --shadow-blur: 8px;
-  --shadow-color: hsl(0 0% 0%);
-  --sidebar-ring: oklch(0.72 0 0);
   --shadow-spread: -1px;
-  --letter-spacing: 0em;
   --shadow-opacity: 0.1;
-  --sidebar-accent: oklch(0.32 0 0);
-  --sidebar-border: oklch(0.32 0 0);
   --card-foreground: #f9fafb;
-  --shadow-offset-x: 0px;
   --shadow-offset-y: 4px;
-  --sidebar-primary: oklch(1.00 0 0);
   --muted-foreground: #addbda;
   --accent-foreground: oklch(1.00 0 0);
-  --popover-foreground: oklch(1.00 0 0);
   --primary-foreground: #000000;
-  --sidebar-foreground: oklch(1.00 0 0);
-  --secondary-foreground: #ffffff;
-  --destructive-foreground: oklch(0 0 0);
-  --sidebar-accent-foreground: oklch(1.00 0 0);
-  --sidebar-primary-foreground: oklch(0 0 0);
 }

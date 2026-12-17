@@ -1,4 +1,4 @@
-"""Builds sehir10/cities.json from Natural Earth populated places.
+"""Builds seyyah/cities.json from Natural Earth populated places.
 
 Usage:  python3 tools/build_cities.py path/to/ne_10m_populated_places.geojson
 

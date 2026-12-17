@@ -1,13 +1,10 @@
 import * as topojson from 'https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/+esm';
 
-/* Letter globe: land is set in type, sea in dots (port of the "globe-study" React component to a
-   plain 2D canvas). Letters are laid out again at a finer pitch as you zoom, so they keep their
+/* Dot globe: land in strong dots, sea in faint ones (from the "globe-study" React component, on a
+   plain 2D canvas). Dots are laid out again at a finer pitch as you zoom, so they keep their
    size on screen from the whole world down to a single city. */
 
-/* ── look: the component's props ── */
-const PHRASE = 'everypointonthisballisapathbacktoanotherone';
-const DENSITY = 0.70;       // 0.53 in the demo; raised by as much as this globe is larger in its frame, so letters keep their size
-const GLYPH = 0.9;
+const DENSITY = 1.4;
 const DRIFT = 2.1;
 const SPEED = 2;
 
@@ -103,13 +100,12 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   /* ── palette from theme tokens, resolved to concrete colours ── */
   const probe = document.createElement('i'); probe.hidden = true; wrap.appendChild(probe);
   const token = (n) => { probe.style.color = `var(${n})`; return getComputedStyle(probe).color; };
-  let pal, face;
+  let pal;
   function readPalette() {
     pal = {
       ink: token('--primary'), visited: token('--globe-visited'), paper: token('--globe-bg'),
       low: token('--pin-low'), mid: token('--pin-mid'), good: token('--pin-good'), top: token('--pin-top'),
     };
-    face = getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim() || 'sans-serif';
     dirty = true;
   }
 
@@ -135,7 +131,7 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     return { lat: Math.asin(clamp(Y, -1, 1)) / DEG, lon: wrapLon(cam.lon + Math.atan2(x, t) / DEG) };
   }
 
-  /* ── letter grid ── */
+  /* ── dot grid ── */
   // which country each point of a row falls in: one scanline across every polygon
   const rowCache = new Map();
   function scanRow(level, r, lat, n) {
@@ -169,7 +165,7 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     const lat0 = full ? -86 : Math.max(-86, cam.lat - ang), lat1 = full ? 86 : Math.min(86, cam.lat + ang);
     const polar = full || Math.abs(cam.lat) + ang >= 89;
     const dLon = polar ? 180 : Math.asin(clamp(Math.sin(ang * DEG) / view.cp, -1, 1)) / DEG;
-    const pos = [], land = [], chr = [];
+    const pos = [], land = [];
     for (let r = Math.ceil((lat0 + 86) / step); -86 + r * step <= lat1; r++) {
       const lat = -86 + r * step;
       const n = Math.max(1, Math.round(98 * DENSITY * 2 ** level * Math.cos(lat * DEG)));
@@ -177,14 +173,13 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
       const a = polar ? 0 : Math.ceil(((cam.lon - dLon + 180) / 360) * n);
       const b = polar ? n - 1 : Math.floor(((cam.lon + dLon + 180) / 360) * n);
       for (let k = a; k <= b; k++) {
-        const i = mod(k, n), c = row[i], odd = (i + r) & 1;
-        if (c < 0 && odd) continue;
+        const i = mod(k, n), c = row[i];
+        if (c < 0 && (i + r) & 1) continue;
         const v = vec(-180 + (360 * i) / n, lat);
         pos.push(v[0], v[1], v[2]); land.push(c);
-        chr.push(c >= 0 && !odd ? PHRASE[((i >> 1) + r * 5) % PHRASE.length] : '');
       }
     }
-    return { level, step, full, lon: cam.lon, lat: cam.lat, ang, pos, land, chr };
+    return { level, step, full, lon: cam.lon, lat: cam.lat, ang, pos, land };
   }
   let grid = null, oldGrid = null, fade = 1;
   function updateGrid() {
@@ -215,15 +210,14 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   /* ── drawing ── */
   const LEVELS = 8;
   const bucket = () => Array.from({ length: LEVELS * 2 }, () => []);
-  const sea = bucket(), soil = bucket(), type = bucket();   // second half of each: visited countries
-  const boosted = [];                                        // letters of the hovered country
+  const sea = bucket(), soil = bucket();   // second half of each: visited countries
+  const boosted = bucket();                // the hovered country
   function drawGrid(g, alpha) {
-    for (const b of [sea, soil, type]) for (const a of b) a.length = 0;
-    boosted.length = 0;
+    for (const b of [sea, soil, boosted]) for (const a of b) a.length = 0;
     const { R, cl, sl, cp, sp } = view;
     const u = Math.min(W, H), pitch = g.step * DEG * R;
     const lit = ptr.on && !dragging, lr = u * 0.2;
-    const { pos, land, chr } = g;
+    const { pos, land } = g;
     for (let i = 0, q = 0; i < land.length; i++, q += 3) {
       const X = pos[q], Y = pos[q + 1], Z = pos[q + 2];
       const t = X * sl + Z * cl, z = Y * sp + t * cp;
@@ -240,41 +234,24 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
       if (c < 0) { sea[lv].push(px, py); continue; }
       const hot = hoveredCountry?.idx === c;
       const at = (hot ? LEVELS - 1 : lv) + (visited[c] ? LEVELS : 0);
-      if (!chr[i]) { soil[at].push(px, py); continue; }
-      (hot ? boosted : type[at]).push(px, py, Math.atan2(-sp * x, t), chr[i], visited[c]);
+      (hot ? boosted : soil)[at].push(px, py);
     }
 
-    // with every city on the map the letters step back, so the dots stay readable
+    // with every city on the map the land steps back, so the dots stay readable
     const quiet = alpha * (cam.z >= CITY_Z ? 0.62 : 1);
-    const dot = Math.max(0.7, pitch * 0.091);
-    const dots = (list, base, gain, grow) => list.forEach((a, k) => {
+    const dot = Math.max(0.7, pitch * 0.16);
+    const dots = (list, base, gain, grow, strength = quiet) => list.forEach((a, k) => {
       if (!a.length) return;
       const z = ((k % LEVELS) + 0.5) / LEVELS, s = dot * grow * (0.55 + 0.75 * z);
       ctx.fillStyle = k >= LEVELS ? pal.visited : pal.ink;
-      ctx.globalAlpha = quiet * (base + gain * z);
+      ctx.globalAlpha = strength * (base + gain * z);
       ctx.beginPath();
       for (let i = 0; i < a.length; i += 2) ctx.rect(a[i] - s / 2, a[i + 1] - s / 2, s, s);
       ctx.fill();
     });
     dots(sea, 0.1, 0.22, 1);
-    dots(soil, 0.34, 0.46, 1.7);
-
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const size = pitch * 0.862 * GLYPH;
-    const write = (a, px, al) => {
-      if (!a.length) return;
-      ctx.font = `700 ${px.toFixed(2)}px ${face}`;
-      ctx.globalAlpha = al;
-      for (let i = 0; i < a.length; i += 5) {
-        const cs = Math.cos(a[i + 2]) * dpr, sn = Math.sin(a[i + 2]) * dpr;
-        ctx.fillStyle = a[i + 4] ? pal.visited : pal.ink;
-        ctx.setTransform(cs, sn, -sn, cs, a[i] * dpr, a[i + 1] * dpr);
-        ctx.fillText(a[i + 3], 0, 0);
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    type.forEach((a, k) => { const z = ((k % LEVELS) + 0.5) / LEVELS; write(a, size * (0.42 + 0.58 * z), quiet * (0.28 + 0.72 * z ** 0.6)); });
-    write(boosted, size * 1.18, alpha);
+    dots(soil, 0.34, 0.56, 2);
+    dots(boosted, 0.4, 0.6, 2.7, alpha);
     ctx.globalAlpha = 1;
   }
 
@@ -415,7 +392,8 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
     const i = cityAt(x, y, touch ? 8 : 0);
     if (i >= 0) { pulse(i); setTimeout(() => onPick(cities[i]), reduced ? 0 : 160); return; }
     const k = countryAt(x, y);
-    if (k) focusCountry(k);
+    if (k && k === focused) zoomBy(1.8, x, y);   // already framed: keep going closer
+    else if (k) focusCountry(k);
   }
 
   /* ── positioned overlays (card, halo, pulses) ── */
@@ -532,11 +510,25 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
   canvas.addEventListener('pointerleave', () => { if (!dragging) { ptr.on = false; dirty = true; clearHover(); } });
-  canvas.addEventListener('wheel', (e) => {
+  // on the frame, not the canvas: tooltips and buttons over the globe must not swallow the wheel
+  wrap.addEventListener('wheel', (e) => {
     e.preventDefault(); lastTouch = performance.now();
     const p = local(e), px = e.deltaY * (e.deltaMode === 1 ? 16 : 1);
-    zoomBy(Math.exp(-clamp(px, -240, 240) * (e.ctrlKey ? 0.01 : 0.0022)), p.x, p.y);
+    // ctrlKey = trackpad pinch in Chrome and Firefox
+    zoomBy(Math.exp(-clamp(px, -240, 240) * (e.ctrlKey ? 0.015 : 0.0035)), p.x, p.y);
   }, { passive: false });
+  // Safari reports a trackpad pinch through its own gesture events (on iOS the pointers above handle it)
+  let grip = 1;
+  wrap.addEventListener('gesturestart', (e) => { e.preventDefault(); grip = e.scale || 1; });
+  wrap.addEventListener('gesturechange', (e) => {
+    e.preventDefault();
+    if (touches.size) return;
+    const p = local(e); lastTouch = performance.now();
+    zoomBy(e.scale / grip, p.x, p.y); grip = e.scale;
+  });
+  wrap.addEventListener('gestureend', (e) => e.preventDefault());
+  // over land the clicks themselves already move in
+  canvas.addEventListener('dblclick', (e) => { const p = local(e); if (!countryAt(p.x, p.y) && cityAt(p.x, p.y) < 0) zoomBy(2, p.x, p.y); });
   canvas.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const step = { ArrowLeft: [70, 0], ArrowRight: [-70, 0], ArrowUp: [0, 70], ArrowDown: [0, -70] }[e.key];
@@ -608,7 +600,6 @@ export async function createGlobe({ wrap, cities, onPick, getRated, tierOf, desc
   new MutationObserver(readPalette).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   new ResizeObserver(resize).observe(wrap);
   new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; run(); }).observe(wrap);
-  document.fonts?.load(`700 16px ${face}`).then(() => { dirty = true; }).catch(() => {});
   if (!reduced) ease(HOME, 1800);
 
   return { refresh, flyTo, zoom, reset, stamp };

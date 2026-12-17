@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Şehir/10</title>
+  <title>Seyyah</title>
   <meta name="description" content="Gezdiğin şehirleri 5 kategoride 10 üzerinden puanla, başkalarının seyahatnamesine bak.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:ital,wght@0,400..700;1,400..700&family=Geist+Mono:wght@400..500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=EB+Garamond:ital,wght@0,400..800;1,400..800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="styles.css">
   <script>
@@ -19,8 +19,8 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="#/" aria-label="Şehir bölü on, atlas">
-      <span class="brand-word">ŞEHİR</span><span class="brand-slash">/</span><span class="brand-ten">10</span>
+    <a class="brand" href="#/" aria-label="Seyyah, atlas">
+      SEYYAH
     </a>
     <nav class="tabs" aria-label="Bölümler">
       <a href="#/" data-view="atlas">Atlas</a>
@@ -75,7 +75,7 @@
 
       <section class="ledger" id="ledger">
         <div class="ledger-head">
-          <h2>Puanların <span class="count mono" id="myCount"></span></h2>
+          <h2>Puanların <span class="count" id="myCount"></span></h2>
           <div class="sorter-wrap">
             <nav class="sorter" id="sorter" aria-label="Sıralama"></nav>
           </div>
@@ -127,7 +127,7 @@
       <div class="sheet-body">
         <div class="raters" id="raters"></div>
         <label class="field field-date">
-          <span class="label mono">Ne zaman</span>
+          <span class="label">Ne zaman</span>
           <input name="date" type="month">
         </label>
       </div>
@@ -149,11 +149,11 @@
       </div>
       <h2 id="authTitle" class="visually-hidden">Hesap</h2>
       <label class="field">
-        <span class="label mono">Kullanıcı adı</span>
+        <span class="label">Kullanıcı adı</span>
         <input name="handle" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="20" required>
       </label>
       <label class="field">
-        <span class="label mono">Şifre</span>
+        <span class="label">Şifre</span>
         <input name="password" type="password" autocomplete="new-password" minlength="6" required>
       </label>
       <p class="auth-err" id="authErr" role="alert"></p>
